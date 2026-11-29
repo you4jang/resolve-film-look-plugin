@@ -33,11 +33,11 @@ DaVinci Resolve 무료판에서 Studio 전용 Film Look Creator에 버금가는 
 | 스톡 이름 | 실제 스톡 이름 사용(예: `Kodak Vision3 500T`) | 무엇을 흉내 냈는지 설명하는 용도이고, 상용 제품(FilmConvert, Dehancer)도 같은 방식을 씁니다. 로고·브랜드 디자인은 쓰지 않고 면책 문구를 명시합니다(9장) |
 | OFX 플러그인 식별자 | `com.keekee.ResolverFilmLook` | Resolve가 플러그인을 구분하는 고유 ID입니다. 배포 후에는 바꾸면 기존 프로젝트의 노드가 깨지므로 M0에서 확정합니다 |
 | upstream 추적 | Speak의 파일 이름(`speak_core.h`, `SpeakParams.h` 등)과 함수 이름을 유지 | Speak의 이후 수정 사항을 diff로 가져오기 쉽게 하기 위해서입니다. 표시 이름·식별자·번들 이름만 바꿉니다 |
-| OFX 그룹 이름 | `Keekee` | Effects > OpenFX 목록에서 플러그인이 들어가는 폴더 이름입니다 |
+| OFX 그룹 이름 | `KeeKee` | Effects > OpenFX 목록에서 플러그인이 들어가는 폴더 이름입니다 |
 | backend | CPU·Metal·OpenCL 3개. CUDA는 삭제 | CUDA는 macOS에서 실행 검증을 할 수 없고, NVIDIA에서도 OpenCL로 동작합니다. 필요해지면 Speak 원본에서 다시 가져옵니다 |
 | Windows | CI로 빌드만 확인하고 "미검증"으로 표시 | 실행 검증 장비가 없습니다. Resolve 안에서의 동작은 사용자 제보로 확인합니다 |
 | macOS 배포 | Apple 서명·notarization 없이 배포 | 사용자는 소스를 직접 빌드하거나, 빌드된 파일의 차단을 터미널 명령으로 해제합니다. README에 방법을 안내합니다 |
-| 플러그인 표시 이름 | `Keekee Resolver Film Look` | Resolve Effects > OpenFX 목록에 보이는 이름입니다. 레포 이름(`resolve-film-look-plugin`)과는 별개입니다 |
+| 플러그인 표시 이름 | `KeeKee Resolver Film Look` | Resolve Effects > OpenFX 목록에 보이는 이름입니다. 레포 이름(`resolve-film-look-plugin`)과는 별개입니다 |
 
 ## 3. 기반 코드 분석 요약
 
