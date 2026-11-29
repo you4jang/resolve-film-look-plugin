@@ -83,7 +83,7 @@ static SpeakParams goldenParams(int k)
     p.inputColorSpace = SPEAK_CS_REC709_G24;
     p.outputMode = SPEAK_OUT_WORKING;
     p.viewMode = SPEAK_VIEW_RESULT;
-    p.enableTone = 1; p.enableDye = 1; p.enableSplit = 1; p.enableOptics = 0;
+    p.enableTone = 1; p.enableDye = 1; p.enableSplit = 1; p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 0;
     p.profile = speakcore::stockProfile(SPEAK_STOCK_NEUTRAL);
     p.frameIndex = 7;
     switch (k) {
@@ -94,18 +94,18 @@ static SpeakParams goldenParams(int k)
             for (int c = 0; c < 3; ++c) { p.profile.subSat[c] = 0.6f; p.profile.subSatKnee[c] = 2.2f; }
             speakcore::setDyeCoupler(p.profile, 0.8f);
             p.profile.splitShadow[2] = 0.05f; p.profile.splitHigh[0] = -0.04f; break;
-    case 3: p.strength = 1.0f; p.inputColorSpace = SPEAK_CS_DWG_INTERMEDIATE; p.enableOptics = 1;
+    case 3: p.strength = 1.0f; p.inputColorSpace = SPEAK_CS_DWG_INTERMEDIATE; p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1;
             p.profile.halAmount = 0.8f; p.profile.halRadius = 3.0f; p.profile.halThresh = 0.3f;
             p.enableGrain = 1; p.profile.grainAmount = 1.5f; p.profile.grainRough = 0.3f;
             p.profile.bloomAmount = 0.3f; p.profile.vignAmount = 0.5f; break;
     case 4: p.strength = 1.0f; p.inputColorSpace = SPEAK_CS_ACESCCT; p.outputMode = SPEAK_OUT_BAKE_REC709;
             p.profile = speakcore::stockProfile(SPEAK_STOCK_CHROME); break;
-    case 5: p.strength = 1.0f; p.scopeHD = 1; p.scopeDensity = 1; p.enableOptics = 1;
+    case 5: p.strength = 1.0f; p.scopeHD = 1; p.scopeDensity = 1; p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1;
             p.profile.weaveAmount = 0.2f; p.profile.halAmount = 0.5f; break;
-    case 6: p.strength = 1.0f; p.enableOptics = 1; p.profile.halAmount = 1.0f; p.profile.halThresh = 0.2f;
+    case 6: p.strength = 1.0f; p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.profile.halAmount = 1.0f; p.profile.halThresh = 0.2f;
             p.viewMode = SPEAK_VIEW_SCATTER; break;
     case 7: p.strength = 1.0f; p.enableGrain = 1; p.profile.grainAmount = 2.0f; p.viewMode = SPEAK_VIEW_GRAIN; break;
-    default: p.strength = 0.5f; p.enableTone = 0; p.enableOptics = 1; p.profile.bloomAmount = 0.5f;
+    default: p.strength = 0.5f; p.enableTone = 0; p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.profile.bloomAmount = 0.5f;
              p.viewMode = SPEAK_VIEW_BLOOM; break;
     }
     return p;
@@ -130,7 +130,7 @@ static SpeakParams stockParams(int index, int cs)
     p.inputColorSpace = cs;
     p.outputMode = SPEAK_OUT_WORKING;
     p.viewMode = SPEAK_VIEW_RESULT;
-    p.enableTone = 0; p.enableDye = 1; p.enableSplit = 1; p.enableOptics = 0;
+    p.enableTone = 0; p.enableDye = 1; p.enableSplit = 1; p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 0;
     p.strength = 1.0f;
     p.profile = stockProfile(SPEAK_STOCK_NEUTRAL);
     p.stockMode = SPEAK_STOCKMODE_LUT;
@@ -394,7 +394,7 @@ static void gateIdentity()
     std::vector<float> src = goldenFrame(W, H), dst(src.size());
     SpeakParams p = stockParams(3, SPEAK_CS_REC709_G24);
     p.strength = 0.0f;
-    p.enableOptics = 1; p.profile.halAmount = 1.0f;
+    p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.profile.halAmount = 1.0f;
     speakFrame(src.data(), W, H, p, dst.data(), g_tables[3].data.data());
     check(std::memcmp(src.data(), dst.data(), src.size() * sizeof(float)) == 0, "bit-exact pass-through");
     p.strength = 1.0f;
@@ -418,7 +418,7 @@ static void gateHalation()
         }
     SpeakParams p = stockParams(idx, SPEAK_CS_LINEAR);
     p.enableTone = 0;                       // no Parametric spine
-    p.enableOptics = 1; p.profile.halAmount = 1.0f; p.profile.halRadius = 3.0f; p.profile.halThresh = 0.6f;
+    p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.profile.halAmount = 1.0f; p.profile.halRadius = 3.0f; p.profile.halThresh = 0.6f;
     check(halActive(p), "halActive with Film Tone off in Stock LUT mode");
     SpeakParams p0 = p;
     p0.profile.halAmount = 0.0f;
@@ -719,7 +719,7 @@ static SpeakParams goldenStockParams(int k, const speakstock::Tables& t)
     p.inputColorSpace = SPEAK_CS_REC709_G24;
     p.outputMode = SPEAK_OUT_WORKING;
     p.viewMode = SPEAK_VIEW_RESULT;
-    p.enableTone = 0; p.enableDye = 1; p.enableSplit = 1; p.enableOptics = 0;
+    p.enableTone = 0; p.enableDye = 1; p.enableSplit = 1; p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 0;
     p.profile = speakcore::stockProfile(SPEAK_STOCK_NEUTRAL);
     p.strength = 1.0f;
     p.frameIndex = 7;
@@ -727,7 +727,7 @@ static SpeakParams goldenStockParams(int k, const speakstock::Tables& t)
     t.applyTo(p);
     switch (k) {
     case 0: break;                                                        // 500T, plain
-    case 1: p.enableOptics = 1; p.enableGrain = 1;                        // 500T, every optics module
+    case 1: p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.enableGrain = 1;                        // 500T, every optics module
             p.profile.halAmount = 0.8f; p.profile.halRadius = 2.0f; p.profile.halThresh = 0.4f;
             p.profile.grainAmount = 1.2f; p.profile.grainRough = 0.2f;
             p.profile.bloomAmount = 0.3f; p.profile.bloomVeil = 0.1f;
@@ -740,10 +740,10 @@ static SpeakParams goldenStockParams(int k, const speakstock::Tables& t)
             p.profile.splitShadow[2] = 0.05f; p.profile.splitHigh[0] = -0.04f; break;
     case 3: p.inputColorSpace = SPEAK_CS_ACESCCT; p.outputMode = SPEAK_OUT_BAKE_REC709;   // Tri-X baked, grain
             p.enableGrain = 1; p.profile.grainAmount = 2.0f; p.profile.grainColor = 0.0f; break;
-    case 4: p.viewMode = SPEAK_VIEW_SPLIT; p.enableOptics = 1;          // E100 split view (weave pinned)
+    case 4: p.viewMode = SPEAK_VIEW_SPLIT; p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1;          // E100 split view (weave pinned)
             p.profile.weaveAmount = 0.3f; p.profile.vignAmount = 0.6f; break;
     case 5: p.viewMode = SPEAK_VIEW_GRAIN; p.enableGrain = 1; p.profile.grainAmount = 1.0f; break;
-    default: p.viewMode = SPEAK_VIEW_BLOOM; p.enableOptics = 1; p.profile.bloomAmount = 0.5f;
+    default: p.viewMode = SPEAK_VIEW_BLOOM; p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.profile.bloomAmount = 0.5f;
              p.profile.halAmount = 0.6f; p.profile.halThresh = 0.5f; break;
     }
     return p;
@@ -796,7 +796,7 @@ static void gateStockExposure()
             dbl[i + 3] = 1.0f;
         }
     SpeakParams p = stockParams(idx, SPEAK_CS_LINEAR);
-    p.enableOptics = 1; p.profile.halAmount = 1.0f; p.profile.halRadius = 2.0f; p.profile.halThresh = 0.6f;
+    p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.profile.halAmount = 1.0f; p.profile.halRadius = 2.0f; p.profile.halThresh = 0.6f;
     p.enableGrain = 1; p.profile.grainAmount = 1.0f; p.profile.bloomAmount = 0.2f; p.flickerSpeed = 1.0f;
     SpeakParams pe = p; pe.exposure = 1.0f;
     speakFrame(src.data(), W, H, pe, a.data(), lut);

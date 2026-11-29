@@ -146,7 +146,7 @@ static SpeakParams halParams(float amount, float radius)
 {
     SpeakParams p = baseParams();
     p.inputColorSpace = SPEAK_CS_LINEAR;   // scene-linear in, so the disc is a real highlight
-    p.enableOptics = 1;
+    p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1;
     p.profile.halAmount = amount;
     p.profile.halRadius = radius;
     p.profile.halThresh = 0.6f;
@@ -356,26 +356,26 @@ int main()
       runHot(device, queue, W, H, p, "halation + grain + bloom + parade", 1); }
 
     printf("  -- vignette (cos^4, pre-curve) --\n");
-    { SpeakParams p = baseParams(); p.enableOptics = 1; p.profile.vignAmount = 0.0f;
+    { SpeakParams p = baseParams(); p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.profile.vignAmount = 0.0f;
       run(device, queue, W, H, p, "vignette amount 0 (skip path)", 0); }
-    { SpeakParams p = baseParams(); p.enableOptics = 1; p.profile = stockProfile();
-      p.enableOptics = 1; p.profile.vignAmount = 0.9f; p.profile.vignField = 35.0f;
+    { SpeakParams p = baseParams(); p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.profile = stockProfile();
+      p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.profile.vignAmount = 0.9f; p.profile.vignField = 35.0f;
       run(device, queue, W, H, p, "vignette 0.9 field 35 + stock", 0); }
     { SpeakParams p = halParams(0.9f, 1.5f); p.profile.vignAmount = 1.0f;
       p.profile.vignField = 40.0f;
       runHot(device, queue, W, H, p, "vignette + halation (corner scatter dims)", 0); }
 
     printf("  -- gate weave (deterministic displacement) --\n");
-    { SpeakParams p = baseParams(); p.enableOptics = 1; p.profile.weaveAmount = 0.0f;
+    { SpeakParams p = baseParams(); p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.profile.weaveAmount = 0.0f;
       run(device, queue, W, H, p, "weave amount 0 (skip path)", 0); }
-    { SpeakParams p = baseParams(); p.enableOptics = 1; p.profile = stockProfile();
-      p.enableOptics = 1; p.profile.weaveAmount = 0.4f; p.frameIndex = 137;
+    { SpeakParams p = baseParams(); p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.profile = stockProfile();
+      p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.profile.weaveAmount = 0.4f; p.frameIndex = 137;
       run(device, queue, W, H, p, "weave 0.4% frame 137", 0); }
-    { SpeakParams p = baseParams(); p.enableOptics = 1; p.profile = stockProfile();
-      p.enableOptics = 1; p.profile.weaveAmount = 0.4f; p.frameIndex = 138;
+    { SpeakParams p = baseParams(); p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.profile = stockProfile();
+      p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.profile.weaveAmount = 0.4f; p.frameIndex = 138;
       run(device, queue, W, H, p, "weave next frame (wanders)", 0); }
-    { SpeakParams p = baseParams(); p.enableOptics = 1; p.profile = stockProfile();
-      p.enableOptics = 1; p.profile.weaveAmount = 0.4f; p.frameIndex = 137;
+    { SpeakParams p = baseParams(); p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.profile = stockProfile();
+      p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.profile.weaveAmount = 0.4f; p.frameIndex = 137;
       p.scopeHD = 1; p.scopeDensity = 1;
       run(device, queue, W, H, p, "weave + scopes (chrome pinned)", 1); }
 
@@ -460,7 +460,54 @@ int main()
           p.frameIndex = 5;
           runSrc(device, queue, 353, 225, p, "stock Portra + rebuild + soften + CA + scopes, 353x225", 1,
                  makeHotFrame(353, 225)); }
+        // M4: camera log inputs through the stock tables (gamut to DWG and back)
+        printf("  -- M4: camera log inputs, Stock LUT mode --\n");
+        {
+            const int cams[5] = { SPEAK_CS_ARRI_LOGC3, SPEAK_CS_ARRI_LOGC4, SPEAK_CS_SONY_SLOG3,
+                                  SPEAK_CS_APPLE_LOG, SPEAK_CS_BMD_FILM_GEN5 };
+            const char* names[5] = { "stock 500T LogC3-in", "stock 500T LogC4-in", "stock 500T S-Log3-in",
+                                     "stock 500T Apple Log-in", "stock 500T BMD Film Gen5-in" };
+            for (int k = 0; k < 5; ++k) {
+                SpeakParams p = baseParams(); p.enableTone = 0; p.inputColorSpace = cams[k]; use(0, p);
+                run(device, queue, W, H, p, names[k], 0);
+            }
+            SpeakParams p = baseParams(); p.enableTone = 0; p.inputColorSpace = SPEAK_CS_SONY_SLOG3; use(1, p);
+            p.outputMode = SPEAK_OUT_BAKE_REC709;
+            run(device, queue, W, H, p, "stock Portra S-Log3-in bake Rec.709", 2);
+        }
         g_stock.data = nullptr; g_stock.floats = 0; g_stock.id = -1;
+    }
+
+    // ------------------------------------------------------- M4 camera log inputs
+    printf("  -- M4: camera log inputs (Parametric) --\n");
+    {
+        const int cams[5] = { SPEAK_CS_ARRI_LOGC3, SPEAK_CS_ARRI_LOGC4, SPEAK_CS_SONY_SLOG3,
+                              SPEAK_CS_APPLE_LOG, SPEAK_CS_BMD_FILM_GEN5 };
+        const char* tone[5] = { "tone LogC3-in", "tone LogC4-in", "tone S-Log3-in",
+                                "tone Apple Log-in", "tone BMD Film Gen5-in" };
+        const char* bake[5] = { "bake LogC3 -> Rec.709", "bake LogC4 -> Rec.709", "bake S-Log3 -> Rec.709",
+                                "bake Apple Log -> Rec.709", "bake BMD Film Gen5 -> Rec.709" };
+        for (int k = 0; k < 5; ++k) {
+            SpeakParams p = baseParams(); p.inputColorSpace = cams[k]; p.profile = stockProfile();
+            p.sceneWhite = 1.5f; p.exposure = 0.3f;
+            run(device, queue, W, H, p, tone[k], 0);
+            SpeakParams q = baseParams(); q.inputColorSpace = cams[k]; q.profile = stockProfile();
+            q.outputMode = SPEAK_OUT_BAKE_REC709;
+            run(device, queue, W, H, q, bake[k], 2);
+        }
+    }
+
+    // M4 group enables: halation and optics groups off, diffusion and temporal on
+    // (and the reverse) with every module's amount live.
+    {
+        SpeakParams p = halParams(1.0f, 2.0f); p.enableGrain = 1; p.profile.grainAmount = 0.5f;
+        p.profile.bloomAmount = 0.4f; p.soften = 0.8f; p.profile.vignAmount = 0.7f; p.chromaAb = 0.9f;
+        p.profile.weaveAmount = 0.3f; p.flickerAmount = 0.2f; p.frameIndex = 23;
+        SpeakParams q = p;
+        p.enableHalation = 0; p.enableOptics = 0; p.enableDiffusion = 1; p.enableTemporal = 1;
+        runHot(device, queue, W, H, p, "groups: diffusion + temporal only", 0);
+        q.enableHalation = 1; q.enableOptics = 1; q.enableDiffusion = 0; q.enableTemporal = 0;
+        runHot(device, queue, W, H, q, "groups: halation + optics only", 0);
     }
 
     // ------------------------------------------------------------ M3 (Parametric)
@@ -476,13 +523,13 @@ int main()
     { SpeakParams p = baseParams(); p.enableTone = 0; p.inputColorSpace = SPEAK_CS_REC709_G24; p.sceneWhite = 4.0f;
       p.strength = 0.6f;
       run(device, queue, W, H, p, "highlight rebuild 4 standalone s0.6", 0); }
-    { SpeakParams p = baseParams(); p.enableOptics = 1; p.flickerAmount = 0.3f; p.flickerSpeed = 1.0f;
+    { SpeakParams p = baseParams(); p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.flickerAmount = 0.3f; p.flickerSpeed = 1.0f;
       p.frameIndex = 123;
       run(device, queue, W, H, p, "flicker 0.3 frame 123", 0); }
-    { SpeakParams p = baseParams(); p.enableOptics = 1; p.flickerAmount = 0.5f; p.flickerSpeed = 3.0f;
+    { SpeakParams p = baseParams(); p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.flickerAmount = 0.5f; p.flickerSpeed = 3.0f;
       p.frameIndex = 98765; p.scopeHD = 1; p.scopeDensity = 1;
       run(device, queue, W, H, p, "flicker 0.5 speed 3 frame 98765 + scopes", 1); }
-    { SpeakParams p = baseParams(); p.enableOptics = 1; p.soften = 0.0f;
+    { SpeakParams p = baseParams(); p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.soften = 0.0f;
       run(device, queue, W, H, p, "softening 0 (skip path)", 0); }
     { SpeakParams p = halParams(0.0f, 1.0f); p.soften = 1.0f;
       runHot(device, queue, W, H, p, "softening 1", 0); }
@@ -500,11 +547,11 @@ int main()
       runHot(device, queue, W, H, p, "softening + bloom isolated view", 0); }
     { SpeakParams p = halParams(0.0f, 1.0f); p.soften = 1.0f;
       runHot(device, queue, 1280, 720, p, "softening 1 at 1280x720", 0); }
-    { SpeakParams p = baseParams(); p.enableOptics = 1; p.profile = stockProfile(); p.chromaAb = 1.0f;
+    { SpeakParams p = baseParams(); p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.profile = stockProfile(); p.chromaAb = 1.0f;
       run(device, queue, W, H, p, "chromatic aberration 1", 0); }
-    { SpeakParams p = baseParams(); p.enableOptics = 1; p.chromaAb = 1.0f;
+    { SpeakParams p = baseParams(); p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.chromaAb = 1.0f;
       runHot(device, queue, 333, 197, p, "chromatic aberration odd dims 333x197", 0); }
-    { SpeakParams p = baseParams(); p.enableOptics = 1; p.profile = stockProfile(); p.chromaAb = 0.7f;
+    { SpeakParams p = baseParams(); p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.profile = stockProfile(); p.chromaAb = 0.7f;
       p.profile.weaveAmount = 0.4f; p.frameIndex = 137; p.scopeHD = 1; p.scopeDensity = 1; p.statusStrip = 1;
       speakcore::packStatusText(p, "ca + weave");
       run(device, queue, W, H, p, "CA + weave + scopes + strip (chrome pinned)", 1); }

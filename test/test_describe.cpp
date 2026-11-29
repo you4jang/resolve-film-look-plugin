@@ -13,7 +13,10 @@
 // ship defaults of Status Strip (off) and Input Color Space (Rec.709 G2.4),
 // the M1 grain surface, the M2 Film Stock / Push-Pull surface and the M3
 // controls (Exposure, Highlight Rebuild, Flicker, Softening, Chromatic
-// Aberration).
+// Aberration), and the M4 surface: the Look preset menu, the camera log
+// inputs, the ten-group layout with one enable per optical group, and every
+// look control's default and range against plugin/speak_looks.h (the table
+// the Look presets and test/test_looks.cpp use).
 //
 // Build: c++ -O2 -std=c++14 -I../ofx/include test_describe.cpp -o test_describe
 // Run:   ./test_describe ../plugin/KeeKeeResolverFilmLook.ofx.bundle/Contents/MacOS/KeeKeeResolverFilmLook.ofx
@@ -33,6 +36,8 @@
 #include "ofxMessage.h"
 #include "ofxInteract.h"
 #include "ofxGPURender.h"
+
+#include "../plugin/speak_looks.h"
 
 // Expected identity and defaults (mirrors plugin/SpeakPlugin.cpp; the input
 // colour-space index is SPEAK_CS_REC709_G24 in plugin/SpeakParams.h).
@@ -302,9 +307,9 @@ static const void* fetchSuite(OfxPropertySetHandle, const char* name, int ver)
 // identity / default checks
 // ---------------------------------------------------------------------------
 static int g_fails = 0;
-static void check(bool ok, const char* what)
+static void check(bool ok, const char* what, const std::string& detail = std::string())
 {
-    printf("  [%s] %s\n", ok ? "PASS" : "FAIL", what);
+    printf("  [%s] %s %s\n", ok ? "PASS" : "FAIL", what, detail.c_str());
     if (!ok) ++g_fails;
 }
 static std::string propStr(PropSet* ps, const char* k)
@@ -348,6 +353,23 @@ static bool paramOptionIs(const char* name, size_t idx, const char* label)
     if (!ps) return false;
     auto it = ps->s.find(kOfxParamPropChoiceOption);
     return it != ps->s.end() && it->second.size() > idx && it->second[idx] == label;
+}
+static std::string paramParent(const char* name)
+{
+    PropSet* ps = findParam(name);
+    return ps ? propStr(ps, kOfxParamPropParent) : std::string();
+}
+static int paramIndex(const char* name)
+{
+    const std::string prefix = std::string(name) + " [";
+    for (size_t k = 0; k < g_params.params.size(); ++k)
+        if (g_params.params[k].first.compare(0, prefix.size(), prefix) == 0) return static_cast<int>(k);
+    return -1;
+}
+static bool paramLabelHas(const char* name, const char* text)
+{
+    PropSet* ps = findParam(name);
+    return ps && propStr(ps, kOfxPropLabel).find(text) != std::string::npos;
 }
 static bool paramHintHas(const char* name, const char* text)
 {
@@ -513,6 +535,77 @@ int main(int argc, char** argv)
             }
             check(paramHintHas("highlightRebuild", "does not exist in the source"),
                   "Highlight Rebuild hint says it invents detail the source does not hold");
+
+            // ---- M4 ----
+            // Look preset menu: (leave as set) + 8 presets + Reset (neutral).
+            check(paramOptionCount("lookPreset") == 10 && paramDefaultIs("lookPreset", 0),
+                  "Look lists (leave as set) + 8 presets + Reset, default leave");
+            check(paramOptionIs("lookPreset", 1, "35mm Tungsten Night") &&
+                  paramOptionIs("lookPreset", 8, "Subtle Finish") &&
+                  paramOptionIs("lookPreset", 9, "Reset (neutral)"),
+                  "Look option labels (35mm Tungsten Night, Subtle Finish, Reset (neutral))");
+            check(paramHintHas("lookPreset", "not affiliated with or endorsed by Kodak"),
+                  "Look hint carries the no-affiliation notice");
+            // Camera log inputs, appended after the original five.
+            check(paramOptionCount("inputColorSpace") == 10, "Input Color Space lists 10 spaces");
+            check(paramOptionIs("inputColorSpace", 1, "Rec.709 (Gamma 2.4)") &&
+                  paramOptionIs("inputColorSpace", 5, "ARRI LogC3 (EI 800) / AWG3") &&
+                  paramOptionIs("inputColorSpace", 6, "ARRI LogC4 / AWG4") &&
+                  paramOptionIs("inputColorSpace", 7, "Sony S-Log3 / S-Gamut3.Cine") &&
+                  paramOptionIs("inputColorSpace", 8, "Apple Log / Rec.2020") &&
+                  paramOptionIs("inputColorSpace", 9, "Blackmagic Film Gen 5 / BMD Wide Gamut Gen 5"),
+                  "camera log inputs appended at 5..9, Rec.709 stays at 1");
+            check(paramLabelHas("highlightRebuild", "Highlight Rebuild (experimental)"),
+                  "Highlight Rebuild is labelled (experimental)");
+            // The ten groups, in order, and where the controls live.
+            const char* groups[10] = { "grpLook", "grpIO", "grpStock", "grpDevelop", "grpHalation",
+                                       "grpGrain", "grpDiffusion", "grpOptics", "grpTemporal", "grpInspect" };
+            bool order = true;
+            for (int k = 0; k < 10; ++k) {
+                const int at = paramIndex(groups[k]);
+                order = order && at >= 0 && (k == 0 || at > paramIndex(groups[k - 1]));
+            }
+            check(order, "ten groups defined in the DESIGN 7 order (Look .. Inspect)");
+            struct Home { const char* param; const char* group; };
+            const Home homes[] = {
+                { "lookPreset", "grpLook" }, { "strength", "grpLook" },
+                { "inputColorSpace", "grpIO" }, { "outputMode", "grpIO" }, { "highlightRebuild", "grpIO" },
+                { "filmStock", "grpStock" }, { "exposure", "grpStock" }, { "enableTone", "grpStock" },
+                { "stockPreset", "grpStock" }, { "contrast", "grpStock" },
+                { "pushPull", "grpDevelop" }, { "printerR", "grpDevelop" }, { "subSat", "grpDevelop" },
+                { "enableSplit", "grpDevelop" }, { "splitHighB", "grpDevelop" },
+                { "enableHalation", "grpHalation" }, { "halAmount", "grpHalation" }, { "halThresh", "grpHalation" },
+                { "enableGrain", "grpGrain" }, { "formatPreset", "grpGrain" }, { "grainAmount", "grpGrain" },
+                { "matteSource", "grpGrain" }, { "grainMatteFloor", "grpGrain" },
+                { "enableDiffusion", "grpDiffusion" }, { "bloomAmount", "grpDiffusion" }, { "soften", "grpDiffusion" },
+                { "enableOptics", "grpOptics" }, { "vignAmount", "grpOptics" }, { "chromaAb", "grpOptics" },
+                { "enableTemporal", "grpTemporal" }, { "weaveAmount", "grpTemporal" }, { "flickerAmount", "grpTemporal" },
+                { "viewMode", "grpInspect" }, { "statusStrip", "grpInspect" }, { "scopeHD", "grpInspect" },
+            };
+            std::string wrong;
+            for (const Home& h : homes)
+                if (paramParent(h.param) != h.group) wrong += std::string(h.param) + " ";
+            check(wrong.empty(), "each control sits in its M4 group", wrong);
+            check(paramDefaultIs("enableHalation", 0) && paramDefaultIs("enableDiffusion", 0) &&
+                  paramDefaultIs("enableOptics", 0) && paramDefaultIs("enableTemporal", 0),
+                  "one enable per optical group (Halation, Diffusion, Optics, Temporal), default off");
+            // Every look control's default and range is speak_looks.h's.
+            std::string drift;
+            for (int k = 0; k < speaklook::kFieldCount; ++k) {
+                const speaklook::Field& f = speaklook::kFields[k];
+                bool ok;
+                if (f.type == speaklook::kDouble)
+                    ok = paramDoubleIs(f.id, kOfxParamPropDefault, f.def) &&
+                         paramDoubleIs(f.id, kOfxParamPropMin, f.mn) &&
+                         paramDoubleIs(f.id, kOfxParamPropMax, f.mx);
+                else if (f.type == speaklook::kChoice)
+                    ok = paramDefaultIs(f.id, static_cast<int>(f.def)) &&
+                         paramOptionCount(f.id) == static_cast<size_t>(f.mx) + 1;
+                else
+                    ok = paramDefaultIs(f.id, static_cast<int>(f.def));
+                if (!ok) drift += std::string(f.id) + " ";
+            }
+            check(drift.empty(), "every look control's default / range matches speak_looks.h", drift);
         }
 
         st = plug->mainEntry(kOfxActionUnload, nullptr, nullptr, nullptr);

@@ -21,7 +21,9 @@ names. The original Speak documentation is kept under docs/speak/.
 
 Modifications in this fork include: a new plugin identifier, label, group and
 bundle name; removal of the CUDA render path; changed defaults; the M1 grain
-controls; and the M2 stock LUT mode.
+controls; the M2 stock LUT mode; the M3 exposure, highlight rebuild,
+softening, chromatic aberration and flicker modules; and the M4 camera log
+inputs, inspector layout and Look presets (CHANGELOG.md).
 
 --------------------------------------------------------------------------------
 Fixer (film stock data and spectral film model)
@@ -58,6 +60,21 @@ and the emulations are references, not the manufacturers' products. Each
 stocks/<id>/stock.json names the data sheet it was read from.
 
 --------------------------------------------------------------------------------
+Camera log formulas and colour-science (development tools only)
+--------------------------------------------------------------------------------
+
+The camera log inputs (plugin/speak_core.h "CAMERA LOG INPUTS") are written
+from the manufacturers' published transfer functions and gamut primaries (ARRI
+LogC3 / LogC4, Sony S-Log3 / S-Gamut3.Cine, Apple Log, Blackmagic Film
+Generation 5). Their gamut matrices and the reference values in
+test/fixtures/colorspace_ref.h were computed with colour-science
+(https://www.colour-science.org, BSD-3-Clause) by
+tools/colorspace/make_colorspace_fixture.py. colour-science is used by those
+development tools only; no part of it is included in the plugin. The camera
+names describe the published curves only; this project is not affiliated with
+ARRI, Sony, Apple or Blackmagic Design.
+
+--------------------------------------------------------------------------------
 OpenFX API headers and C++ Support Library
 --------------------------------------------------------------------------------
 
@@ -79,6 +96,6 @@ Trademarks
 
 This project is not affiliated with, endorsed by, or sponsored by any film
 manufacturer (including Eastman Kodak, Kodak Alaris, FUJIFILM and HARMAN
-technology / Ilford), or by Blackmagic Design. Film stock names are used only
+technology / Ilford), or by Blackmagic Design, ARRI, Sony or Apple. Film stock names are used only
 to describe which published data an emulation was computed from. DaVinci Resolve is a trademark of
 Blackmagic Design Pty. Ltd.

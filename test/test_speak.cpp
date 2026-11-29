@@ -41,12 +41,13 @@ static void gateLayout()
     // v1.0: 16 v0.3 runtime fields + matteKeyMissing + statusStrip +
     // statusText[28] = 46 ahead of the profile, then maskExternal after it,
     // then the 7 M2 stock fields (stockMode .. stockPrintInv), then the 6 M3
-    // fields (exposure .. chromaAb).
-    const size_t parFields  = 47 + 7 + 6 + profFields;
+    // fields (exposure .. chromaAb), then the 3 M4 group enables
+    // (enableHalation, enableDiffusion, enableTemporal).
+    const size_t parFields  = 47 + 7 + 6 + 3 + profFields;
     check(sizeof(float) == 4 && sizeof(int) == 4, "float/int are 4 bytes");
     check(sizeof(SpeakProfile) == profFields * 4, "sizeof(SpeakProfile)==328",
           (std::to_string(sizeof(SpeakProfile))).c_str());
-    check(sizeof(SpeakParams) == parFields * 4, "sizeof(SpeakParams)==568",
+    check(sizeof(SpeakParams) == parFields * 4, "sizeof(SpeakParams)==580",
           (std::to_string(sizeof(SpeakParams))).c_str());
     check(offsetof(SpeakParams, profile) == 46 * 4, "profile offset==184",
           (std::to_string(offsetof(SpeakParams, profile))).c_str());
@@ -66,6 +67,10 @@ static void gateLayout()
           (std::to_string(offsetof(SpeakParams, flickerAmount))).c_str());
     check(offsetof(SpeakParams, chromaAb) == 141 * 4, "chromaAb offset==564",
           (std::to_string(offsetof(SpeakParams, chromaAb))).c_str());
+    check(offsetof(SpeakParams, enableHalation) == 142 * 4, "enableHalation offset==568",
+          (std::to_string(offsetof(SpeakParams, enableHalation))).c_str());
+    check(offsetof(SpeakParams, enableTemporal) == 144 * 4, "enableTemporal offset==576",
+          (std::to_string(offsetof(SpeakParams, enableTemporal))).c_str());
     // A few anchor offsets the GPU struct declarations must match.
     check(offsetof(SpeakProfile, printerLights) == 18 * 4, "printerLights offset==72");
     check(offsetof(SpeakProfile, prnDmin) == 22 * 4, "prnDmin offset==88");
@@ -389,7 +394,7 @@ static SpeakParams halParams(int cs, float amount, float radius, float thresh)
     pr.outputMode = SPEAK_OUT_WORKING;
     pr.strength = 1.0f;
     pr.viewMode = SPEAK_VIEW_RESULT;
-    pr.enableTone = 1; pr.enableDye = 1; pr.enableSplit = 1; pr.enableOptics = 1;
+    pr.enableTone = 1; pr.enableDye = 1; pr.enableSplit = 1; pr.enableOptics = pr.enableHalation = pr.enableDiffusion = pr.enableTemporal = 1;
     pr.profile = neutralProfile();
     pr.profile.halAmount = amount;
     pr.profile.halRadius = radius;
@@ -418,12 +423,12 @@ static void gateHalIdentity()
     check(maxD > 1e-4f, "G12a halation at amount 0.8 actually CHANGES the frame (not a no-op)",
           (std::string("maxDelta=") + std::to_string(maxD)).c_str());
 
-    // enableOptics off must be bit-exact with amount 0 — the toggle must be real.
-    SpeakParams p2 = p1; p2.enableOptics = 0;
+    // enableHalation off must be bit-exact with amount 0 — the toggle must be real.
+    SpeakParams p2 = p1; p2.enableHalation = 0;
     speakFrame(src.data(), W, H, p2, b.data());
     float mx = 0.0f;
     for (size_t i = 0; i < a.size(); ++i) mx = std::fmax(mx, std::fabs(a[i] - b[i]));
-    check(mx == 0.0f, "G12b enableOptics=0 is BIT-EXACT with amount 0",
+    check(mx == 0.0f, "G12b enableHalation=0 is BIT-EXACT with amount 0",
           (std::string("maxAbs=") + std::to_string(mx)).c_str());
 
     // strength 0 must stay bit-exact identity WITH halation cranked. This is the
@@ -1064,7 +1069,7 @@ static void gateStatusStrip()
     check(empty, "G44f empty text draws nothing");
     // Weave-pinned: the strip is chrome. With weave displacing the picture,
     // the strip must sit on exactly the same pixels as with weave off.
-    SpeakParams pw = pr; pw.enableOptics = 1; pw.strength = 1.0f;
+    SpeakParams pw = pr; pw.enableOptics = pw.enableHalation = pw.enableDiffusion = pw.enableTemporal = 1; pw.strength = 1.0f;
     pw.profile.weaveAmount = 0.4f; pw.profile.weaveSpeed = 1.0f; pw.frameIndex = 7;
     SpeakParams pwOff = pw; pwOff.statusStrip = 0;
     std::vector<float> w1(src.size()), w0(src.size());
@@ -1615,7 +1620,7 @@ static SpeakParams bloomParams(float amount, float radiusPct, float veil)
     pr.outputMode = SPEAK_OUT_WORKING;
     pr.strength = 1.0f;
     pr.viewMode = SPEAK_VIEW_RESULT;
-    pr.enableTone = 0; pr.enableDye = 0; pr.enableSplit = 0; pr.enableOptics = 1;
+    pr.enableTone = 0; pr.enableDye = 0; pr.enableSplit = 0; pr.enableOptics = pr.enableHalation = pr.enableDiffusion = pr.enableTemporal = 1;
     pr.profile = neutralProfile();
     pr.profile.halAmount = 0.0f;
     pr.profile.bloomAmount = amount;
@@ -1664,17 +1669,17 @@ static void gateBloomIdentity()
     // REAL look running (tone on): the bloom branch must be provably dead.
     SpeakParams p1 = bloomParams(0.0f, 4.0f, 0.5f);
     p1.enableTone = 1; p1.inputColorSpace = SPEAK_CS_DWG_INTERMEDIATE;
-    SpeakParams p2 = p1; p2.enableOptics = 0;
+    SpeakParams p2 = p1; p2.enableDiffusion = 0;
     speakFrame(src.data(), W, H, p1, a.data());
     speakFrame(src.data(), W, H, p2, b.data());
     check(std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0,
-          "G25a amount=0 is bit-exact (vs optics group off, look running)");
+          "G25a amount=0 is bit-exact (vs Diffusion group off, look running)");
 
-    // enableOptics=0 kills a live amount; strength=0 kills it too.
-    SpeakParams p3 = bloomParams(0.8f, 4.0f, 0.3f); p3.enableOptics = 0;
+    // enableDiffusion=0 kills a live amount; strength=0 kills it too.
+    SpeakParams p3 = bloomParams(0.8f, 4.0f, 0.3f); p3.enableDiffusion = 0;
     speakFrame(src.data(), W, H, p3, a.data());
     check(std::memcmp(a.data(), src.data(), a.size() * sizeof(float)) == 0,
-          "G25b enableOptics=0 -> bit-exact pass-through (linear identity spine)");
+          "G25b enableDiffusion=0 -> bit-exact pass-through (linear identity spine)");
     SpeakParams p4 = bloomParams(0.8f, 4.0f, 0.3f); p4.strength = 0.0f;
     speakFrame(src.data(), W, H, p4, a.data());
     check(std::memcmp(a.data(), src.data(), a.size() * sizeof(float)) == 0,
@@ -1960,7 +1965,7 @@ static void gateVignetteSite()
     pr.inputColorSpace = SPEAK_CS_LINEAR;
     pr.outputMode = SPEAK_OUT_WORKING;
     pr.strength = 1.0f;
-    pr.enableTone = 1; pr.enableOptics = 1;
+    pr.enableTone = 1; pr.enableOptics = pr.enableHalation = pr.enableDiffusion = pr.enableTemporal = 1;
     pr.profile = neutralProfile();
     pr.profile.vignAmount = 0.8f;
     const int W = 200, H = 120;
@@ -2597,7 +2602,7 @@ static void gateHighlightRebuild()
 static void gateFlicker()
 {
     printf("G54 Flicker: deterministic, bounded, smooth, centred, frame-uniform\n");
-    SpeakParams p = m3Params(); p.enableOptics = 1; p.flickerAmount = 0.3f; p.flickerSpeed = 1.0f;
+    SpeakParams p = m3Params(); p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.flickerAmount = 0.3f; p.flickerSpeed = 1.0f;
     const int N = 20000;
     std::vector<double> s(N);
     for (int f = 0; f < N; ++f) { p.frameIndex = f; s[f] = flickerStops(p); }
@@ -2642,9 +2647,9 @@ static void gateFlicker()
         SpeakParams z = p; z.flickerAmount = 0.0f;
         speakFrame(src.data(), W, H, z, a.data());
         check(sameBits(a, src), "G54i Amount 0 is bit-exact pass-through");
-        z = p; z.enableOptics = 0;
+        z = p; z.enableTemporal = 0;
         speakFrame(src.data(), W, H, z, a.data());
-        check(sameBits(a, src), "G54j Enable Light off is bit-exact pass-through");
+        check(sameBits(a, src), "G54j Enable Temporal off is bit-exact pass-through");
     }
 }
 
@@ -2674,7 +2679,7 @@ static std::vector<float> checkerFrame(int W, int H, int cell, float lo, float h
 // sigma (px) of the production soft blur, from the impulse response's second moment
 static double softImpulseSigma(int W, int H)
 {
-    SpeakParams p = m3Params(); p.enableOptics = 1; p.soften = 1.0f;
+    SpeakParams p = m3Params(); p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.soften = 1.0f;
     std::vector<float> look(static_cast<size_t>(W) * H * 3, 0.0f), scat(look.size());
     std::vector<float> arena(static_cast<size_t>(halArenaPixels(W, H)) * 3, 0.0f);
     const int cx = W / 2, cy = H / 2;
@@ -2694,16 +2699,16 @@ static void gateSoften()
     printf("G55 Softening: mean-preserving, monotone, small and format-relative, grain survives\n");
     const int W = 256, H = 1080;   // sigma is % of HEIGHT: test at the 1080p datum
     std::vector<float> chk = checkerFrame(W, H, 6, 0.05f, 0.6f), a(chk.size()), b(chk.size());
-    SpeakParams p = m3Params(); p.enableOptics = 1;
+    SpeakParams p = m3Params(); p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1;
     // identity
     {
         p.soften = 0.0f;
         speakFrame(chk.data(), W, H, p, a.data());
         check(sameBits(a, chk), "G55a Softening 0 is bit-exact pass-through");
-        SpeakParams q = p; q.soften = 1.0f; q.enableOptics = 0;
+        SpeakParams q = p; q.soften = 1.0f; q.enableDiffusion = 0;
         speakFrame(chk.data(), W, H, q, a.data());
-        check(sameBits(a, chk), "G55b Enable Light off is bit-exact pass-through");
-        q.enableOptics = 1; q.strength = 0.0f;
+        check(sameBits(a, chk), "G55b Enable Diffusion off is bit-exact pass-through");
+        q.enableOptics = q.enableHalation = q.enableDiffusion = q.enableTemporal = 1; q.strength = 0.0f;
         speakFrame(chk.data(), W, H, q, a.data());
         check(sameBits(a, chk), "G55c strength 0 stays bit-exact identity");
     }
@@ -2852,7 +2857,7 @@ static void gateChromaticAberration()
             const float n = 0.01f * (0.5f + 0.5f * grainHash(static_cast<uint32_t>(x), static_cast<uint32_t>(y), 1u, 5u));
             src[i + 0] = v; src[i + 1] = v; src[i + 2] = v; src[i + 3] = 0.5f + 20.0f * n;
         }
-    SpeakParams p = m3Params(); p.enableOptics = 1;
+    SpeakParams p = m3Params(); p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1;
     speakFrame(src.data(), W, H, p, a.data());
     check(sameBits(a, src), "G56a Chromatic Aberration 0 is bit-exact pass-through");
     p.chromaAb = 1.0f;
@@ -2909,7 +2914,7 @@ static void gateChromaticAberration()
         std::vector<float> s2, o1, o2;
         bloomScene(s2, SW, SH, 20.0f, 0.05f, 2.0f, 2.0f, 2.0f);
         o1.resize(s2.size()); o2.resize(s2.size());
-        SpeakParams sc = m3Params(); sc.enableOptics = 1; sc.enableTone = 1;
+        SpeakParams sc = m3Params(); sc.enableOptics = sc.enableHalation = sc.enableDiffusion = sc.enableTemporal = 1; sc.enableTone = 1;
         sc.inputColorSpace = SPEAK_CS_DWG_INTERMEDIATE; sc.scopeHD = 1; sc.scopeDensity = 1;
         sc.chromaAb = 1.0f;
         speakFrame(s2.data(), SW, SH, sc, o1.data());
@@ -2928,6 +2933,57 @@ static void gateChromaticAberration()
             }
         check(pix > 1000 && diff == 0, "G56j scope pixels identical with CA on (chrome is drawn after the shift)",
               (std::to_string(diff) + " differed").c_str());
+    }
+}
+
+
+// ------------------------------------------------- G57 group enables (M4)
+// M4 split the old single "Enable Light" toggle into one enable per UI group:
+// Halation (halation), Diffusion (bloom + softening), Optics (vignette +
+// chromatic aberration) and Temporal (gate weave + flicker). Each toggle must
+// kill EXACTLY its own modules: with every module live, turning one group off
+// renders bit-identically to zeroing that group's amounts, and leaves the
+// other groups' modules running (the frame still differs from that with
+// every group off).
+static void setGroups(SpeakParams& p, int hal, int dif, int opt, int tmp)
+{
+    p.enableHalation = hal; p.enableDiffusion = dif; p.enableOptics = opt; p.enableTemporal = tmp;
+}
+static void zeroGroup(SpeakParams& p, int g)
+{
+    if (g == 0) p.profile.halAmount = 0.0f;
+    if (g == 1) { p.profile.bloomAmount = 0.0f; p.soften = 0.0f; }
+    if (g == 2) { p.profile.vignAmount = 0.0f; p.chromaAb = 0.0f; }
+    if (g == 3) { p.profile.weaveAmount = 0.0f; p.flickerAmount = 0.0f; }
+}
+static void gateGroupEnables()
+{
+    printf("G57 group enables: each kills exactly its own modules\n");
+    const int W = 160, H = 96;
+    std::vector<float> src = m3Card(W, H), a(src.size()), b(src.size()), none(src.size());
+    SpeakParams p = m3Params();
+    p.enableTone = 1; p.frameIndex = 11;
+    p.profile.halAmount = 1.0f; p.profile.halRadius = 2.0f; p.profile.halThresh = 0.6f;
+    p.profile.bloomAmount = 0.4f; p.profile.bloomRadius = 4.0f; p.profile.bloomVeil = 0.1f;
+    p.soften = 1.0f;
+    p.profile.vignAmount = 0.8f; p.profile.vignField = 30.0f; p.chromaAb = 1.0f;
+    p.profile.weaveAmount = 0.3f; p.profile.weaveSpeed = 1.0f;
+    p.flickerAmount = 0.3f; p.flickerSpeed = 1.0f;
+    const char* names[4] = { "Halation", "Diffusion", "Optics", "Temporal" };
+    SpeakParams off = p; setGroups(off, 0, 0, 0, 0);
+    speakFrame(src.data(), W, H, off, none.data());
+    for (int g = 0; g < 4; ++g) {
+        SpeakParams q = p; setGroups(q, g != 0, g != 1, g != 2, g != 3);
+        speakFrame(src.data(), W, H, q, a.data());
+        SpeakParams z = p; setGroups(z, 1, 1, 1, 1); zeroGroup(z, g);
+        speakFrame(src.data(), W, H, z, b.data());
+        char what[96];
+        snprintf(what, sizeof(what), "G57 Enable %s off == its amounts at 0 (bit-exact)", names[g]);
+        check(sameBits(a, b), what);
+        SpeakParams only = p; setGroups(only, g == 0, g == 1, g == 2, g == 3);
+        speakFrame(src.data(), W, H, only, a.data());
+        snprintf(what, sizeof(what), "G57 Enable %s alone changes the frame", names[g]);
+        check(maxAbsDiff(a, none) > 1e-3f, what, std::to_string(maxAbsDiff(a, none)).c_str());
     }
 }
 
@@ -2989,6 +3045,7 @@ int main()
     gateFlicker();
     gateSoften();
     gateChromaticAberration();
+    gateGroupEnables();
     printf("\n%s (%d failures)\n", g_fail ? "FAILED" : "ALL GATES GREEN", g_fail);
     return g_fail ? 1 : 0;
 }

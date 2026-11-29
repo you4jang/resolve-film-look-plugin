@@ -31,3 +31,5 @@ __pycache__/
 
 # new test binaries
 test/test_stock
+test/test_colorspace
+test/test_looks

@@ -49,6 +49,7 @@ typedef struct SpeakParams
     float stockNegBias; float stockPrintLo; float stockPrintInv;
     float exposure; float sceneWhite; float flickerAmount; float flickerSpeed;
     float soften; float chromaAb;
+    int enableHalation; int enableDiffusion; int enableTemporal;
 } SpeakParams;
 
 constant float kLog10_2 = 0.301029996f;
@@ -91,11 +92,153 @@ inline float acesCctEncode(float L)
     if (L <= 0.0078125f) return 10.5402377416545f * L + 0.0729055341958355f;
     return (log2(L) + 9.72f) / 17.52f;
 }
+// ---- CAMERA LOG INPUTS (M4) — see speak_core.h "CAMERA LOG INPUTS" ----
+constant float kLC3_CUT = 0.010591f;
+constant float kLC3_A = 5.555556f;
+constant float kLC3_B = 0.052272f;
+constant float kLC3_C = 0.247190f;
+constant float kLC3_D = 0.385537f;
+constant float kLC3_E = 5.367655f;
+constant float kLC3_F = 0.092809f;
+constant float kLC4_A = 2231.82630907f;
+constant float kLC4_B = 0.90713587f;
+constant float kLC4_C = 0.09286413f;
+constant float kLC4_S = 0.11359721f;
+constant float kLC4_T = -0.01805700f;
+constant float kSL3_CUT = 0.01125f;
+constant float kSL3_CODE_CUT = 0.16736099f;
+constant float kAPL_R0 = -0.05641088f;
+constant float kAPL_RT = 0.01f;
+constant float kAPL_SIGMA = 47.28711236f;
+constant float kAPL_BETA = 0.00964052f;
+constant float kAPL_GAMMA = 0.08550479f;
+constant float kAPL_DELTA = 0.69336945f;
+constant float kAPL_PT = 0.20855532f;
+constant float kBMD_A = 0.08692876f;
+constant float kBMD_B = 0.00549407f;
+constant float kBMD_C = 0.53001334f;
+constant float kBMD_D = 8.28360593f;
+constant float kBMD_E = 0.09246575f;
+constant float kBMD_LIN_CUT = 0.005f;
+constant float kBMD_LOG_CUT = 0.13388378f;
+
+inline float logC3Decode(float v)
+{
+    if (v > kLC3_E * kLC3_CUT + kLC3_F) return (pow10f((v - kLC3_D) / kLC3_C) - kLC3_B) / kLC3_A;
+    return (v - kLC3_F) / kLC3_E;
+}
+inline float logC3Encode(float L)
+{
+    if (L > kLC3_CUT) return kLC3_C * log10(kLC3_A * L + kLC3_B) + kLC3_D;
+    return kLC3_E * L + kLC3_F;
+}
+inline float logC4Decode(float v)
+{
+    if (v >= 0.0f) return (exp2(14.0f * (v - kLC4_C) / kLC4_B + 6.0f) - 64.0f) / kLC4_A;
+    return v * kLC4_S + kLC4_T;
+}
+inline float logC4Encode(float L)
+{
+    if (L >= kLC4_T) return (log2(kLC4_A * L + 64.0f) - 6.0f) / 14.0f * kLC4_B + kLC4_C;
+    return (L - kLC4_T) / kLC4_S;
+}
+inline float sLog3Decode(float v)
+{
+    if (v >= kSL3_CODE_CUT) return pow10f((v * 1023.0f - 420.0f) / 261.5f) * 0.19f - 0.01f;
+    return (v * 1023.0f - 95.0f) * kSL3_CUT / (171.2102946929f - 95.0f);
+}
+inline float sLog3Encode(float L)
+{
+    if (L >= kSL3_CUT) return (420.0f + log10((L + 0.01f) / 0.19f) * 261.5f) / 1023.0f;
+    return (L * (171.2102946929f - 95.0f) / kSL3_CUT + 95.0f) / 1023.0f;
+}
+inline float appleLogDecode(float v)
+{
+    if (v >= kAPL_PT) return exp2((v - kAPL_DELTA) / kAPL_GAMMA) - kAPL_BETA;
+    if (v >= 0.0f) return sqrt(v / kAPL_SIGMA) + kAPL_R0;
+    return kAPL_R0;
+}
+inline float appleLogEncode(float L)
+{
+    if (L >= kAPL_RT) return kAPL_GAMMA * log2(L + kAPL_BETA) + kAPL_DELTA;
+    if (L > kAPL_R0) return kAPL_SIGMA * (L - kAPL_R0) * (L - kAPL_R0);
+    return 0.0f;
+}
+inline float bmdGen5Decode(float v)
+{
+    if (v < kBMD_LOG_CUT) return (v - kBMD_E) / kBMD_D;
+    return exp((v - kBMD_C) / kBMD_A) - kBMD_B;
+}
+inline float bmdGen5Encode(float L)
+{
+    if (L < kBMD_LIN_CUT) return kBMD_D * L + kBMD_E;
+    return kBMD_A * log(L + kBMD_B) + kBMD_C;
+}
+
+constant float kCamToDWG[45] = {
+    0.88505905f, 0.103593958f, 0.0113470662f,
+    0.0692266742f, 0.919431439f, 0.0113418968f,
+    0.0753683169f, 0.0527961481f, 0.871835729f,
+    0.99739594f, -0.0231650148f, 0.025769075f,
+    -0.00918308127f, 0.917632035f, 0.0915510467f,
+    0.073487992f, 0.0937047984f, 0.83280721f,
+    0.852787225f, 0.132475794f, 0.0147369805f,
+    -0.0149811886f, 0.98702901f, 0.0279521785f,
+    0.0379078486f, 0.0916788748f, 0.870413277f,
+    0.892112121f, 0.0243691759f, 0.0835187032f,
+    0.0326166018f, 0.786137517f, 0.181245881f,
+    0.0699770512f, 0.104749492f, 0.825273457f,
+    0.84879563f, 0.112622316f, 0.0385820539f,
+    0.0482317041f, 0.924458288f, 0.0273100077f,
+    0.0461585154f, 0.0392036339f, 0.914637851f };
+constant float kDWGtoCam[45] = {
+    1.1409883f, -0.127799585f, -0.0131886529f,
+    -0.0847550054f, 1.0979349f, -0.0131804914f,
+    -0.0935040389f, -0.055440222f, 1.14894293f,
+    1.00540286f, 0.0288817323f, -0.0342845909f,
+    0.0191274485f, 1.10268308f, -0.121810529f,
+    -0.0908702158f, -0.126618928f, 1.21748914f,
+    1.17054833f, -0.155730854f, -0.01481748f,
+    0.0192678351f, 1.01360911f, -0.0328769487f,
+    -0.0530086381f, -0.0999790833f, 1.15298772f,
+    1.13030218f, -0.0203928523f, -0.109909329f,
+    -0.0255470571f, 1.31084932f, -0.28530226f,
+    -0.0925986068f, -0.164653022f, 1.25725163f,
+    1.18875351f, -0.142874539f, -0.0458789753f,
+    -0.060324881f, 1.09033636f, -0.0300114812f,
+    -0.0574064836f, -0.0395241361f, 1.09693062f };
+constant float kCamTo709[45] = {
+    1.61752447f, -0.53728621f, -0.0802381471f,
+    -0.0705727069f, 1.33461286f, -0.264040208f,
+    -0.0211020469f, -0.22695361f, 1.24805592f,
+    1.89312344f, -0.780881504f, -0.112241939f,
+    -0.205700358f, 1.34025749f, -0.134557131f,
+    -0.0127057429f, -0.152184876f, 1.16489062f,
+    1.62694741f, -0.540138539f, -0.0868088707f,
+    -0.178515527f, 1.41794093f, -0.2394254f,
+    -0.044436115f, -0.195919966f, 1.24035608f,
+    1.660491f, -0.587641139f, -0.0728498633f,
+    -0.124550475f, 1.1328999f, -0.0083494226f,
+    -0.0181507634f, -0.100578898f, 1.11872966f,
+    1.56841497f, -0.522680215f, -0.0457347537f,
+    -0.0863591234f, 1.34492235f, -0.25856323f,
+    -0.0520477815f, -0.249173129f, 1.30122091f };
+constant float kCamLumaY[15] = {
+    0.291954f, 0.823841f, -0.115795f,
+    0.254524176f, 0.781477733f, -0.0360019091f,
+    0.21507582f, 0.885068502f, -0.100144322f,
+    0.262700212f, 0.677998072f, 0.0593017165f,
+    0.267989407f, 0.832730879f, -0.100720286f };
 inline float decodeToLinear(int cs, float v)
 {
     if (cs == 0) return diDecode(v);           // DWG/DI
     if (cs == 1) return v <= 0.0f ? 0.0f : pow(v, 2.4f); // Rec.709 g2.4
     if (cs == 3) return acesCctDecode(v);      // ACEScct
+    if (cs == 5) return logC3Decode(v);        // ARRI LogC3 (EI 800)
+    if (cs == 6) return logC4Decode(v);        // ARRI LogC4
+    if (cs == 7) return sLog3Decode(v);        // Sony S-Log3
+    if (cs == 8) return appleLogDecode(v);     // Apple Log
+    if (cs == 9) return bmdGen5Decode(v);      // Blackmagic Film Gen 5
     return v;                                   // DWG-linear / linear
 }
 inline float encodeFromLinear(int cs, float L)
@@ -103,6 +246,11 @@ inline float encodeFromLinear(int cs, float L)
     if (cs == 0) return diEncode(L);
     if (cs == 1) return L <= 0.0f ? 0.0f : pow(L, 1.0f / 2.4f);
     if (cs == 3) return acesCctEncode(L);
+    if (cs == 5) return logC3Encode(L);
+    if (cs == 6) return logC4Encode(L);
+    if (cs == 7) return sLog3Encode(L);
+    if (cs == 8) return appleLogEncode(L);
+    if (cs == 9) return bmdGen5Encode(L);
     return L;
 }
 
@@ -132,7 +280,7 @@ constant float kRebuildKnee = 0.18f;
 constant int   kFlickerOctaves = 3;
 inline bool flickerActive(constant SpeakParams& pr)
 {
-    return (pr.enableOptics != 0) && (pr.flickerAmount > 0.0f);
+    return (pr.enableTemporal != 0) && (pr.flickerAmount > 0.0f);
 }
 inline float flickerStops(constant SpeakParams& pr)
 {
@@ -166,6 +314,10 @@ inline float rebuildLevel(int cs, float r, float g, float b)
     float Y;
     if (cs == 1)      Y = 0.2126f * r + 0.7152f * g + 0.0722f * b;
     else if (cs == 3) Y = 0.27222872f * r + 0.67408177f * g + 0.05368952f * b;
+    else if (cs >= 5) {
+        constant float* yw = kCamLumaY + 3 * (cs - 5);
+        Y = yw[0] * r + yw[1] * g + yw[2] * b;
+    }
     else              Y = 0.27411851f * r + 0.87363190f * g - 0.14775041f * b;
     float mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
     mn = mn < 0.0f ? 0.0f : mn;
@@ -215,6 +367,8 @@ inline void gamutToRec709Lin(int cs, float r, float g, float b,
         float X, Y, Z;
         mul3(kDWG_to_XYZ, r, g, b, X, Y, Z);
         mul3(kXYZ_to_Rec709, X, Y, Z, oR, oG, oB);
+    } else if (cs >= 5) {
+        mul3(kCamTo709 + 9 * (cs - 5), r, g, b, oR, oG, oB);
     } else {
         oR = r; oG = g; oB = b;
     }
@@ -272,12 +426,14 @@ inline void stockToDWG(int cs, float r, float g, float b, thread float& oR, thre
 {
     if (cs == 1)      mul3(kStock709toDWG, r, g, b, oR, oG, oB);
     else if (cs == 3) mul3(kStockAP1toDWG, r, g, b, oR, oG, oB);
+    else if (cs >= 5) mul3(kCamToDWG + 9 * (cs - 5), r, g, b, oR, oG, oB);
     else { oR = r; oG = g; oB = b; }
 }
 inline void stockFromDWG(int cs, float r, float g, float b, thread float& oR, thread float& oG, thread float& oB)
 {
     if (cs == 1)      mul3(kStockDWGto709, r, g, b, oR, oG, oB);
     else if (cs == 3) mul3(kStockDWGtoAP1, r, g, b, oR, oG, oB);
+    else if (cs >= 5) mul3(kDWGtoCam + 9 * (cs - 5), r, g, b, oR, oG, oB);
     else { oR = r; oG = g; oB = b; }
 }
 inline void stockSlotWeights(float push, thread float* w)
@@ -457,7 +613,7 @@ inline float halExcess(float lin, float thresh)
 }
 inline float halAmountOf(constant SpeakParams& pr)
 {
-    return (pr.enableOptics != 0) ? pr.profile.halAmount : 0.0f;
+    return (pr.enableHalation != 0) ? pr.profile.halAmount : 0.0f;
 }
 inline float halSigmaPx(int H, constant SpeakParams& pr)
 {
@@ -753,7 +909,7 @@ inline float vignGain(int x, int y, int W, int H, constant SpeakParams& pr)
 // ---- BLOOM (Phase 4) — energy-conserving glare; see speak_core.h ----
 inline float bloomAmountOf(constant SpeakParams& pr)
 {
-    return (pr.enableOptics != 0) ? clampf(pr.profile.bloomAmount, 0.0f, 1.0f) : 0.0f;
+    return (pr.enableDiffusion != 0) ? clampf(pr.profile.bloomAmount, 0.0f, 1.0f) : 0.0f;
 }
 inline bool bloomActive(constant SpeakParams& pr)
 {
@@ -786,7 +942,7 @@ constant float kSoftSkirtFall = 3.0f;
 constant float kSoftMix       = 0.6f;
 inline float softAmountOf(constant SpeakParams& pr)
 {
-    return (pr.enableOptics != 0) ? pr.soften : 0.0f;
+    return (pr.enableDiffusion != 0) ? pr.soften : 0.0f;
 }
 inline bool softActive(constant SpeakParams& pr)
 {
@@ -1749,7 +1905,7 @@ static int halArenaPixels(int W, int H)
 }
 static float halAmountOf(const SpeakParams& pr)
 {
-    return (pr.enableOptics != 0) ? pr.profile.halAmount : 0.0f;
+    return (pr.enableHalation != 0) ? pr.profile.halAmount : 0.0f;
 }
 static bool halActive(const SpeakParams& pr)
 {
@@ -1758,7 +1914,7 @@ static bool halActive(const SpeakParams& pr)
 static float hostClampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
 static float bloomAmountOf(const SpeakParams& pr)
 {
-    return (pr.enableOptics != 0) ? hostClampf(pr.profile.bloomAmount, 0.0f, 1.0f) : 0.0f;
+    return (pr.enableDiffusion != 0) ? hostClampf(pr.profile.bloomAmount, 0.0f, 1.0f) : 0.0f;
 }
 static bool bloomActive(const SpeakParams& pr)
 {
@@ -1769,7 +1925,7 @@ static bool bloomActive(const SpeakParams& pr)
 // kernel (textually parallel copies below).
 static bool weaveActive(const SpeakParams& pr)
 {
-    return (pr.enableOptics != 0) && (pr.strength > 0.0f)
+    return (pr.enableTemporal != 0) && (pr.strength > 0.0f)
         && (pr.profile.weaveAmount > 0.0f)
         && (pr.viewMode == SPEAK_VIEW_RESULT);
 }
@@ -1813,7 +1969,7 @@ static void hostWeaveDisp(const SpeakParams& pr, int H, float& dx, float& dy)
 // frame-uniform radial scale (speak_core.h caActive / caScale, textually).
 static bool softActive(const SpeakParams& pr)
 {
-    return (pr.strength > 0.0f) && (((pr.enableOptics != 0) ? pr.soften : 0.0f) > 0.0f);
+    return (pr.strength > 0.0f) && (((pr.enableDiffusion != 0) ? pr.soften : 0.0f) > 0.0f);
 }
 static bool caActive(const SpeakParams& pr)
 {

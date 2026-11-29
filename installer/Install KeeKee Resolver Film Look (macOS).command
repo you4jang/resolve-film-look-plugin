@@ -1,7 +1,8 @@
 #!/bin/bash
-# KeeKee Resolver Film Look installer (fallback for the .pkg) — double-click
-# to install the KeeKeeResolverFilmLook.ofx.bundle sitting next to this script
-# into /Library/OFX/Plugins.
+# KeeKee Resolver Film Look installer — double-click to install the
+# KeeKeeResolverFilmLook.ofx.bundle sitting next to this script into
+# /Library/OFX/Plugins. The release zip is not signed by Apple: clear its
+# download quarantine first (README.md, "설치"), or macOS blocks this script.
 DIR="$(cd "$(dirname "$0")" && pwd)"
 
 if [ ! -d "$DIR/KeeKeeResolverFilmLook.ofx.bundle" ]; then

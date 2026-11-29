@@ -141,6 +141,15 @@ typedef struct SpeakProfile
 #define SPEAK_CS_DWG_LINEAR       2   // DaVinci Wide Gamut, linear
 #define SPEAK_CS_ACESCCT          3   // ACEScct
 #define SPEAK_CS_LINEAR           4   // scene-linear passthrough (identity gamut)
+// M4: camera log inputs (speak_core.h "CAMERA LOG INPUTS"). Appended so the
+// values above never move; every one carries its own gamut.
+#define SPEAK_CS_ARRI_LOGC3       5   // ARRI LogC3 (EI 800) / ARRI Wide Gamut 3
+#define SPEAK_CS_ARRI_LOGC4       6   // ARRI LogC4 / ARRI Wide Gamut 4
+#define SPEAK_CS_SONY_SLOG3       7   // Sony S-Log3 / S-Gamut3.Cine
+#define SPEAK_CS_APPLE_LOG        8   // Apple Log / Rec.2020
+#define SPEAK_CS_BMD_FILM_GEN5    9   // Blackmagic Film Gen 5 / Blackmagic Wide Gamut Gen 5
+#define SPEAK_CS_CAMERA_FIRST     5   // first camera space: the camera gamut tables' row 0
+#define SPEAK_CS_COUNT            10
 
 // outputMode values
 #define SPEAK_OUT_WORKING         0   // return DWG/DI, let RCM deliver (default)
@@ -176,7 +185,9 @@ typedef struct SpeakParams
     int   enableTone;      // the density spine (negative -> printer -> print)
     int   enableDye;       // subtractive color (Phase 2)
     int   enableSplit;     // split toning (Phase 3)
-    int   enableOptics;    // halation/bloom/grain/vignette (Phase 4)
+    int   enableOptics;    // M4: the Optics group — vignette + chromatic aberration
+                           // (until M4 it gated every optical module; see the M4
+                           // group enables at the end of this struct)
 
     // ---- scopes (read-only, rendered INTO the image like Hush's) ----
     int   scopeHD;         // live H&D characteristic-curve scope
@@ -231,10 +242,17 @@ typedef struct SpeakParams
     // Every one is a bit-exact no-op at 0 and rides the global Strength.
     float exposure;        // stops; scene-linear gain 2^exposure right after decode
     float sceneWhite;      // Highlight Rebuild, stops: display white (1.0) -> 2^sceneWhite
-    float flickerAmount;   // stops, peak of the frame-to-frame exposure wander (Light group)
+    float flickerAmount;   // stops, peak of the frame-to-frame exposure wander (Temporal group)
     float flickerSpeed;    // time scale of the flicker pattern (1 = default)
-    float soften;          // 0..1 diffusion mix toward a small blur (Light group)
+    float soften;          // 0..1 diffusion mix toward a small blur (Diffusion group)
     float chromaAb;        // 0..1 lateral colour; 1 = 0.3% of frame height at the corner
+
+    // ---- M4: one enable per UI group (speak_core.h halAmountOf, bloomAmountOf,
+    // softAmountOf, weaveActive, flickerActive). enableOptics above keeps the
+    // Optics group (vignette, chromatic aberration).
+    int   enableHalation;  // Halation group: the scatter that re-exposes the negative
+    int   enableDiffusion; // Diffusion group: bloom + veil, softening
+    int   enableTemporal;  // Temporal group: gate weave, flicker
 } SpeakParams;
 
 // stockMode values

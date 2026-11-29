@@ -93,12 +93,100 @@ static inline float acesCctEncode(float L)
     return (std::log2(L) + 9.72f) / 17.52f;
 }
 
+// ---------------------------------------------------------------------------
+// CAMERA LOG INPUTS (M4). Each is the manufacturer's published transfer
+// function with its own gamut (the gamut tables are under "Gamut colorimetry"
+// below). Scene linear is the camera's own: 18% grey = 0.18. Every constant is
+// the published one; test/test_colorspace.cpp holds encode, decode, the 18%
+// grey code value and the gamut conversions against colour-science
+// (tools/colorspace/make_colorspace_fixture.py).
+//   ARRI LogC3, EI 800 (ARRI "ALEXA Log C Curve" white paper, SUP 3.x, linear
+//     scene exposure factor): t = c log10(a x + b) + d above cut, e x + f below.
+//   ARRI LogC4 (ARRI "LogC4 Logarithmic Color Space" specification).
+//   Sony S-Log3 (Sony "Technical Summary for S-Gamut3.Cine/S-Log3"), full-range
+//     normalised code values (0.18 -> 420/1023).
+//   Apple Log (Apple "Apple Log Profile" white paper): a quadratic toe from R0
+//     to Rt, log2 above. Values below R0 encode to 0 (the curve's own floor),
+//     so the decode of 0 is R0, not the value that went in.
+//   Blackmagic Film Generation 5 (Blackmagic "Generation 5 Color Science" white
+//     paper): linear below 0.005, natural log above.
+// ---------------------------------------------------------------------------
+static const float kLC3_CUT = 0.010591f, kLC3_A = 5.555556f, kLC3_B = 0.052272f;
+static const float kLC3_C = 0.247190f, kLC3_D = 0.385537f, kLC3_E = 5.367655f, kLC3_F = 0.092809f;
+static const float kLC4_A = 2231.82630907f, kLC4_B = 0.90713587f, kLC4_C = 0.09286413f;
+static const float kLC4_S = 0.11359721f, kLC4_T = -0.01805700f;
+static const float kSL3_CUT = 0.01125f, kSL3_CODE_CUT = 0.16736099f;   // 171.2102946929 / 1023
+static const float kAPL_R0 = -0.05641088f, kAPL_RT = 0.01f, kAPL_SIGMA = 47.28711236f;
+static const float kAPL_BETA = 0.00964052f, kAPL_GAMMA = 0.08550479f, kAPL_DELTA = 0.69336945f;
+static const float kAPL_PT = 0.20855532f;                              // sigma (Rt - R0)^2
+static const float kBMD_A = 0.08692876f, kBMD_B = 0.00549407f, kBMD_C = 0.53001334f;
+static const float kBMD_D = 8.28360593f, kBMD_E = 0.09246575f, kBMD_LIN_CUT = 0.005f;
+static const float kBMD_LOG_CUT = 0.13388378f;                         // D * LIN_CUT + E
+
+static inline float logC3Decode(float v)
+{
+    if (v > kLC3_E * kLC3_CUT + kLC3_F) return (pow10f((v - kLC3_D) / kLC3_C) - kLC3_B) / kLC3_A;
+    return (v - kLC3_F) / kLC3_E;
+}
+static inline float logC3Encode(float L)
+{
+    if (L > kLC3_CUT) return kLC3_C * std::log10(kLC3_A * L + kLC3_B) + kLC3_D;
+    return kLC3_E * L + kLC3_F;
+}
+static inline float logC4Decode(float v)
+{
+    if (v >= 0.0f) return (std::exp2(14.0f * (v - kLC4_C) / kLC4_B + 6.0f) - 64.0f) / kLC4_A;
+    return v * kLC4_S + kLC4_T;
+}
+static inline float logC4Encode(float L)
+{
+    if (L >= kLC4_T) return (std::log2(kLC4_A * L + 64.0f) - 6.0f) / 14.0f * kLC4_B + kLC4_C;
+    return (L - kLC4_T) / kLC4_S;
+}
+static inline float sLog3Decode(float v)
+{
+    if (v >= kSL3_CODE_CUT) return pow10f((v * 1023.0f - 420.0f) / 261.5f) * 0.19f - 0.01f;
+    return (v * 1023.0f - 95.0f) * kSL3_CUT / (171.2102946929f - 95.0f);
+}
+static inline float sLog3Encode(float L)
+{
+    if (L >= kSL3_CUT) return (420.0f + std::log10((L + 0.01f) / 0.19f) * 261.5f) / 1023.0f;
+    return (L * (171.2102946929f - 95.0f) / kSL3_CUT + 95.0f) / 1023.0f;
+}
+static inline float appleLogDecode(float v)
+{
+    if (v >= kAPL_PT) return std::exp2((v - kAPL_DELTA) / kAPL_GAMMA) - kAPL_BETA;
+    if (v >= 0.0f) return std::sqrt(v / kAPL_SIGMA) + kAPL_R0;
+    return kAPL_R0;
+}
+static inline float appleLogEncode(float L)
+{
+    if (L >= kAPL_RT) return kAPL_GAMMA * std::log2(L + kAPL_BETA) + kAPL_DELTA;
+    if (L > kAPL_R0) return kAPL_SIGMA * (L - kAPL_R0) * (L - kAPL_R0);
+    return 0.0f;
+}
+static inline float bmdGen5Decode(float v)
+{
+    if (v < kBMD_LOG_CUT) return (v - kBMD_E) / kBMD_D;
+    return std::exp((v - kBMD_C) / kBMD_A) - kBMD_B;
+}
+static inline float bmdGen5Encode(float L)
+{
+    if (L < kBMD_LIN_CUT) return kBMD_D * L + kBMD_E;
+    return kBMD_A * std::log(L + kBMD_B) + kBMD_C;
+}
+
 static inline float decodeToLinear(int cs, float v)
 {
     switch (cs) {
         case SPEAK_CS_DWG_INTERMEDIATE: return diDecode(v);
         case SPEAK_CS_REC709_G24:       return v <= 0.0f ? 0.0f : std::pow(v, 2.4f);
         case SPEAK_CS_ACESCCT:          return acesCctDecode(v);
+        case SPEAK_CS_ARRI_LOGC3:       return logC3Decode(v);
+        case SPEAK_CS_ARRI_LOGC4:       return logC4Decode(v);
+        case SPEAK_CS_SONY_SLOG3:       return sLog3Decode(v);
+        case SPEAK_CS_APPLE_LOG:        return appleLogDecode(v);
+        case SPEAK_CS_BMD_FILM_GEN5:    return bmdGen5Decode(v);
         case SPEAK_CS_DWG_LINEAR:
         case SPEAK_CS_LINEAR:
         default:                        return v;
@@ -110,6 +198,11 @@ static inline float encodeFromLinear(int cs, float L)
         case SPEAK_CS_DWG_INTERMEDIATE: return diEncode(L);
         case SPEAK_CS_REC709_G24:       return L <= 0.0f ? 0.0f : std::pow(L, 1.0f / 2.4f);
         case SPEAK_CS_ACESCCT:          return acesCctEncode(L);
+        case SPEAK_CS_ARRI_LOGC3:       return logC3Encode(L);
+        case SPEAK_CS_ARRI_LOGC4:       return logC4Encode(L);
+        case SPEAK_CS_SONY_SLOG3:       return sLog3Encode(L);
+        case SPEAK_CS_APPLE_LOG:        return appleLogEncode(L);
+        case SPEAK_CS_BMD_FILM_GEN5:    return bmdGen5Encode(L);
         case SPEAK_CS_DWG_LINEAR:
         case SPEAK_CS_LINEAR:
         default:                        return L;
@@ -144,6 +237,71 @@ static inline void mul3(const float* m, float r, float g, float b,
 // Gamut working space (the documented use); Rec.709 in is a gamut-identity, and
 // other declared spaces get a transfer-only bake (gamut left as-is) — stated in
 // the UI hint so the mode never claims a conversion it does not perform.
+// Camera gamuts (M4), one 3x3 per SPEAK_CS_* from SPEAK_CS_CAMERA_FIRST, in
+// order: ARRI Wide Gamut 3, ARRI Wide Gamut 4, S-Gamut3.Cine, Rec.2020 (Apple
+// Log), Blackmagic Wide Gamut Gen 5. colour-science matrix_RGB_to_RGB with
+// Bradford adaptation, exactly as Fixer's spaces._matrix (all are D65 apart
+// from Blackmagic's 0.3127170, 0.3290312 white, which is adapted). Printed by
+// tools/colorspace/make_colorspace_fixture.py --matrices.
+//   kCamToDWG  camera linear -> DaVinci Wide Gamut linear (Film Stock tables)
+//   kDWGtoCam  its inverse (the stock's print back to the camera gamut)
+//   kCamTo709  camera linear -> linear Rec.709 (Bake to Rec.709)
+//   kCamLumaY  the gamut's RGB -> CIE Y row (Highlight Rebuild's level)
+static const float kCamToDWG[45] = {
+    0.88505905f, 0.103593958f, 0.0113470662f,
+    0.0692266742f, 0.919431439f, 0.0113418968f,
+    0.0753683169f, 0.0527961481f, 0.871835729f,
+    0.99739594f, -0.0231650148f, 0.025769075f,
+    -0.00918308127f, 0.917632035f, 0.0915510467f,
+    0.073487992f, 0.0937047984f, 0.83280721f,
+    0.852787225f, 0.132475794f, 0.0147369805f,
+    -0.0149811886f, 0.98702901f, 0.0279521785f,
+    0.0379078486f, 0.0916788748f, 0.870413277f,
+    0.892112121f, 0.0243691759f, 0.0835187032f,
+    0.0326166018f, 0.786137517f, 0.181245881f,
+    0.0699770512f, 0.104749492f, 0.825273457f,
+    0.84879563f, 0.112622316f, 0.0385820539f,
+    0.0482317041f, 0.924458288f, 0.0273100077f,
+    0.0461585154f, 0.0392036339f, 0.914637851f };
+static const float kDWGtoCam[45] = {
+    1.1409883f, -0.127799585f, -0.0131886529f,
+    -0.0847550054f, 1.0979349f, -0.0131804914f,
+    -0.0935040389f, -0.055440222f, 1.14894293f,
+    1.00540286f, 0.0288817323f, -0.0342845909f,
+    0.0191274485f, 1.10268308f, -0.121810529f,
+    -0.0908702158f, -0.126618928f, 1.21748914f,
+    1.17054833f, -0.155730854f, -0.01481748f,
+    0.0192678351f, 1.01360911f, -0.0328769487f,
+    -0.0530086381f, -0.0999790833f, 1.15298772f,
+    1.13030218f, -0.0203928523f, -0.109909329f,
+    -0.0255470571f, 1.31084932f, -0.28530226f,
+    -0.0925986068f, -0.164653022f, 1.25725163f,
+    1.18875351f, -0.142874539f, -0.0458789753f,
+    -0.060324881f, 1.09033636f, -0.0300114812f,
+    -0.0574064836f, -0.0395241361f, 1.09693062f };
+static const float kCamTo709[45] = {
+    1.61752447f, -0.53728621f, -0.0802381471f,
+    -0.0705727069f, 1.33461286f, -0.264040208f,
+    -0.0211020469f, -0.22695361f, 1.24805592f,
+    1.89312344f, -0.780881504f, -0.112241939f,
+    -0.205700358f, 1.34025749f, -0.134557131f,
+    -0.0127057429f, -0.152184876f, 1.16489062f,
+    1.62694741f, -0.540138539f, -0.0868088707f,
+    -0.178515527f, 1.41794093f, -0.2394254f,
+    -0.044436115f, -0.195919966f, 1.24035608f,
+    1.660491f, -0.587641139f, -0.0728498633f,
+    -0.124550475f, 1.1328999f, -0.0083494226f,
+    -0.0181507634f, -0.100578898f, 1.11872966f,
+    1.56841497f, -0.522680215f, -0.0457347537f,
+    -0.0863591234f, 1.34492235f, -0.25856323f,
+    -0.0520477815f, -0.249173129f, 1.30122091f };
+static const float kCamLumaY[15] = {
+    0.291954f, 0.823841f, -0.115795f,
+    0.254524176f, 0.781477733f, -0.0360019091f,
+    0.21507582f, 0.885068502f, -0.100144322f,
+    0.262700212f, 0.677998072f, 0.0593017165f,
+    0.267989407f, 0.832730879f, -0.100720286f };
+
 static inline void gamutToRec709Lin(int cs, float r, float g, float b,
                                     float& oR, float& oG, float& oB)
 {
@@ -151,6 +309,8 @@ static inline void gamutToRec709Lin(int cs, float r, float g, float b,
         float X, Y, Z;
         mul3(kDWG_to_XYZ, r, g, b, X, Y, Z);
         mul3(kXYZ_to_Rec709, X, Y, Z, oR, oG, oB);
+    } else if (cs >= SPEAK_CS_CAMERA_FIRST) {
+        mul3(kCamTo709 + 9 * (cs - SPEAK_CS_CAMERA_FIRST), r, g, b, oR, oG, oB);
     } else {
         oR = r; oG = g; oB = b;
     }
@@ -389,14 +549,14 @@ static inline float halExcess(float lin, float thresh)
     return l > thresh ? (l - thresh) : 0.0f;
 }
 
-// Effective halation amount: 0 unless the optics stage is on. Callers ALSO gate
+// Effective halation amount: 0 unless the Halation group is on (M4). Callers ALSO gate
 // on the tone spine — halation re-exposes the NEGATIVE, so with no spine there
 // is no negative, and injecting scatter into linear with no curve downstream is
 // EXACTLY the end-chain overlay the control arm rejected. The UI disables the
 // controls when Film Tone is off and says why.
 static inline float halAmountOf(const SpeakParams& pr)
 {
-    return (pr.enableOptics != 0) ? pr.profile.halAmount : 0.0f;
+    return (pr.enableHalation != 0) ? pr.profile.halAmount : 0.0f;
 }
 
 // Halation spreads a fixed distance in mm on the film, so its radius is
@@ -883,7 +1043,7 @@ static const float kBloomSkirtFall = 0.5f;  // broader skirt than halation's 1.0
 
 static inline float bloomAmountOf(const SpeakParams& pr)
 {
-    return (pr.enableOptics != 0) ? clampf(pr.profile.bloomAmount, 0.0f, 1.0f) : 0.0f;
+    return (pr.enableDiffusion != 0) ? clampf(pr.profile.bloomAmount, 0.0f, 1.0f) : 0.0f;
 }
 // Unlike halation, bloom does NOT require enableTone: it acts on the look's
 // output whatever the look is (a dye-only grade still projects through glass).
@@ -952,7 +1112,7 @@ static const float kSoftMix        = 0.6f;    // the mix at Softening 1 (MODELLE
 
 static inline float softAmountOf(const SpeakParams& pr)
 {
-    return (pr.enableOptics != 0) ? pr.soften : 0.0f;
+    return (pr.enableDiffusion != 0) ? pr.soften : 0.0f;
 }
 static inline bool softActive(const SpeakParams& pr)
 {
@@ -1053,7 +1213,7 @@ static const int kWeaveOctaves = 6;   // periods 2..64 frames (~1/f stack)
 
 static inline bool weaveActive(const SpeakParams& pr)
 {
-    return (pr.enableOptics != 0) && (pr.strength > 0.0f)
+    return (pr.enableTemporal != 0) && (pr.strength > 0.0f)
         && (pr.profile.weaveAmount > 0.0f)
         && (pr.viewMode == SPEAK_VIEW_RESULT);
 }
@@ -1226,14 +1386,14 @@ static inline void opticsSamplePixel(const float* img, int W, int H, int x, int 
 //
 // Every amount rides the global Strength (stops x strength), so strength 0 is
 // bit-exact identity. Exposure and Highlight Rebuild work in any mode; Flicker
-// sits with the gate weave in the Light group and follows Enable Light.
+// sits with the gate weave in the Temporal group and follows Enable Temporal.
 // ---------------------------------------------------------------------------
 static const float kRebuildKnee = 0.18f;   // the rebuild never touches 18% gray or below
 static const int   kFlickerOctaves = 3;    // periods 2, 4, 8 frames
 
 static inline bool flickerActive(const SpeakParams& pr)
 {
-    return (pr.enableOptics != 0) && (pr.flickerAmount > 0.0f);
+    return (pr.enableTemporal != 0) && (pr.flickerAmount > 0.0f);
 }
 // The frame's flicker in stops, BEFORE the Strength scale.
 static inline float flickerStops(const SpeakParams& pr)
@@ -1276,6 +1436,10 @@ static inline float rebuildLevel(int cs, float r, float g, float b)
     float Y;
     if (cs == SPEAK_CS_REC709_G24)  Y = 0.2126f * r + 0.7152f * g + 0.0722f * b;
     else if (cs == SPEAK_CS_ACESCCT) Y = 0.27222872f * r + 0.67408177f * g + 0.05368952f * b;
+    else if (cs >= SPEAK_CS_CAMERA_FIRST) {
+        const float* yw = kCamLumaY + 3 * (cs - SPEAK_CS_CAMERA_FIRST);
+        Y = yw[0] * r + yw[1] * g + yw[2] * b;
+    }
     else                             Y = 0.27411851f * r + 0.87363190f * g - 0.14775041f * b;
     float mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
     mn = mn < 0.0f ? 0.0f : mn;
@@ -1379,12 +1543,14 @@ static inline void stockToDWG(int cs, float r, float g, float b, float& oR, floa
 {
     if (cs == SPEAK_CS_REC709_G24)  mul3(kStock709toDWG, r, g, b, oR, oG, oB);
     else if (cs == SPEAK_CS_ACESCCT) mul3(kStockAP1toDWG, r, g, b, oR, oG, oB);
+    else if (cs >= SPEAK_CS_CAMERA_FIRST) mul3(kCamToDWG + 9 * (cs - SPEAK_CS_CAMERA_FIRST), r, g, b, oR, oG, oB);
     else { oR = r; oG = g; oB = b; }
 }
 static inline void stockFromDWG(int cs, float r, float g, float b, float& oR, float& oG, float& oB)
 {
     if (cs == SPEAK_CS_REC709_G24)  mul3(kStockDWGto709, r, g, b, oR, oG, oB);
     else if (cs == SPEAK_CS_ACESCCT) mul3(kStockDWGtoAP1, r, g, b, oR, oG, oB);
+    else if (cs >= SPEAK_CS_CAMERA_FIRST) mul3(kDWGtoCam + 9 * (cs - SPEAK_CS_CAMERA_FIRST), r, g, b, oR, oG, oB);
     else { oR = r; oG = g; oB = b; }
 }
 

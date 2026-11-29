@@ -27,6 +27,10 @@ jobs:
           ./proto_halation
           c++ -O2 -std=c++14 -I../plugin test_stock.cpp -o test_stock
           ./test_stock
+          c++ -O2 -std=c++14 -I../plugin test_colorspace.cpp -o test_colorspace
+          ./test_colorspace
+          c++ -O2 -std=c++14 -I../plugin test_looks.cpp -o test_looks
+          ./test_looks
           c++ -O2 -std=c++14 -I../plugin test_speak_metal.mm ../plugin/SpeakMetalKernel.mm \
               -framework Metal -framework Foundation -o test_speak_metal
           ./test_speak_metal
@@ -60,18 +64,16 @@ jobs:
           c++ -O2 -std=c++14 -I../ofx/include test_describe.cpp -o test_describe
           ./test_describe ../plugin/KeeKeeResolverFilmLook.ofx.bundle/Contents/MacOS/KeeKeeResolverFilmLook.ofx
 
-      # The runner has no signing identity and no notary profile, and the
-      # release path is now fatal without them (fail-open guards are how
-      # 0.2.0 shipped Gatekeeper-rejected). CI_UNSIGNED_DEV_BUILD=1 is the
-      # explicit dev branch: ad-hoc signed, no pkg, "-ci-unsigned" in the
-      # artifact name. Real releases are built and notarized locally.
-      - name: Package (unsigned dev zip)
-        run: CI_UNSIGNED_DEV_BUILD=1 ./build_release.sh
+      # The release itself is unsigned by design (ad-hoc signature only, no
+      # notarization; docs/DESIGN.md §2), so CI builds the same zip a local
+      # release does.
+      - name: Package (unsigned zip)
+        run: ./build_release.sh
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: KeeKeeResolverFilmLook-macOS-ci-unsigned
+          name: KeeKeeResolverFilmLook-macOS-unsigned
           path: release/*.zip
 
   windows:
@@ -88,7 +90,21 @@ jobs:
       - name: Build
         run: cmake --build build --config Release
 
-      - name: Package
+      # The CMake post-build step assembles the bundle; check it is complete
+      # (binary in Contents/Win64, Info.plist, the stock tables in Resources).
+      # Build-checked only: nothing here runs the plugin inside Resolve.
+      - name: Check bundle assembly
+        shell: pwsh
+        run: |
+          $c = "build/KeeKeeResolverFilmLook.ofx.bundle/Contents"
+          foreach ($p in @("$c/Win64/KeeKeeResolverFilmLook.ofx", "$c/Info.plist",
+                           "$c/Resources/stocks/kodak-vision3-500t/stock.json",
+                           "$c/Resources/prints/kodak-2383/print.bin")) {
+            if (-not (Test-Path $p)) { Write-Error "missing: $p"; exit 1 }
+          }
+          Write-Host "bundle assembled"
+
+      - name: Package (untested build)
         shell: pwsh
         run: |
           $v = (Select-String -Path build_release.sh -Pattern 'VERSION="([0-9.]+)"').Matches[0].Groups[1].Value
@@ -100,12 +116,13 @@ jobs:
           Copy-Item -Recurse stocks, prints stage/KeeKeeResolverFilmLook.ofx.bundle/Contents/Resources/
           Copy-Item "installer/Install KeeKee Resolver Film Look (Windows).bat" stage/
           Copy-Item installer/INSTALL-WINDOWS.txt stage/
-          Copy-Item LICENSE stage/
-          Copy-Item NOTICE stage/
-          Compress-Archive -Path stage/* -DestinationPath "KeeKeeResolverFilmLook-$v-Windows.zip"
+          Copy-Item README.md, CHANGELOG.md, LICENSE, NOTICE stage/
+          Copy-Item docs/USAGE.md stage/
+          Copy-Item -Recurse licenses stage/
+          Compress-Archive -Path stage/* -DestinationPath "KeeKeeResolverFilmLook-$v-Windows-untested.zip"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: KeeKeeResolverFilmLook-Windows
-          path: KeeKeeResolverFilmLook-*-Windows.zip
+          name: KeeKeeResolverFilmLook-Windows-untested
+          path: KeeKeeResolverFilmLook-*-Windows-untested.zip
