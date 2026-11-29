@@ -1809,8 +1809,8 @@ __kernel void SpeakLookKernel(SpeakParams p, int W, int H,
     float lr, lg, lb;
     lookLinear(src[i + 0], src[i + 1], src[i + 2], sR, sG, sB,
                vignGain(x, y, W, H, &p), &p, stockLut, &lr, &lg, &lb);
-    if (stage == 0) {   /* the softening source: no grain, no finite guard (speak_core.h) */
-        arena[j + 0] = lr; arena[j + 1] = lg; arena[j + 2] = lb;
+    if (stage == 0) {   /* the softening source: no grain; finite-guarded like bloom's (speak_core.h) */
+        arena[j + 0] = bloomFinite(lr); arena[j + 1] = bloomFinite(lg); arena[j + 2] = bloomFinite(lb);
         return;
     }
     if (softActive(&p))

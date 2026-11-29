@@ -2525,14 +2525,17 @@ inline float bloomFinite(float v)
 // Builds the SOFTENING blur (M3) on the look WITHOUT grain (`lookBuf`, W*H*3).
 // The same decimate / accumulate machinery as bloom, at softSigmaPx with the
 // steep kSoftSkirtFall profile, no veil; normalized by the weight sum so the
-// blur is mean-preserving. Same arena contract; only called when Softening
-// is live — see speakFrame.
+// blur is mean-preserving. The source passes through bloomFinite, exactly as
+// bloom's does: unguarded, one NaN/Inf pixel reaches every coarse level and
+// the mixture blanks most of the frame (measured: 14884/24576 pixels from one
+// NaN; G58). Same arena contract; only called when Softening is live — see
+// speakFrame.
 inline void buildSoftScatter(const float* lookBuf, int W, int H, const SpeakParams& pr,
                              float* arena, float* scat)
 {
     (void)pr;
     const size_t n0 = static_cast<size_t>(W) * H * 3;
-    for (size_t k = 0; k < n0; ++k) arena[k] = lookBuf[k];
+    for (size_t k = 0; k < n0; ++k) arena[k] = bloomFinite(lookBuf[k]);
     const int nLev = halLevelCount(W, H);
     for (int L = 1; L < nLev; ++L) {
         int sw, sh, so, dw, dh, doff;

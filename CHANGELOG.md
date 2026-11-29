@@ -25,6 +25,7 @@
 ### M3: 노광과 렌즈·시간 특성
 
 - Exposure, Highlight Rebuild(Rec.709 소스의 하이라이트 확장, 실험 기능), Softening, Chromatic Aberration, Flicker를 추가했습니다.
+- Softening을 켠 상태에서 입력의 NaN·Inf 픽셀 하나가 화면 대부분으로 번지던 문제를 고쳤습니다. 블룸과 같은 방식으로 비정상 값은 그 픽셀 하나에만 남습니다.
 
 ### M4: Look 프리셋, 카메라 log 입력, 파라미터 그룹 재구성
 

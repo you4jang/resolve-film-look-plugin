@@ -2841,6 +2841,54 @@ static void centroid(const std::vector<float>& img, int W, int x0, int y0, int x
     cx = sx / s; cy = sy / s;
 }
 
+// G58 — Softening's pyramid must contain a non-finite input pixel the way
+// bloom's does (G39): its source passes through the same bloomFinite.
+static uint64_t frameHash(const std::vector<float>& v)
+{
+    uint64_t h = 1469598103934665603ull;
+    for (float f : v) {
+        uint32_t b; std::memcpy(&b, &f, 4);
+        for (int k = 0; k < 4; ++k) { h ^= (b >> (8 * k)) & 0xFFu; h *= 1099511628211ull; }
+    }
+    return h;
+}
+static void gateSoftNaN()
+{
+    printf("G58 one bad pixel stays one bad pixel with Softening on\n");
+    const int W = 192, H = 128;
+    std::vector<float> src = m3Card(W, H), dst(src.size());
+    SpeakParams p = m3Params(); p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1;
+    auto badCount = [&](float soft) {
+        SpeakParams q = p; q.soften = soft;
+        speakFrame(src.data(), W, H, q, dst.data());
+        int bad = 0;
+        for (size_t k = 0; k < dst.size(); k += 4)
+            for (int c = 0; c < 3; ++c)
+                if (!std::isfinite(dst[k + c])) { bad++; break; }
+        return bad;
+    };
+    // finite input: the output is bit-identical to the unguarded M3 build
+    // (hash recorded from that build; bloomFinite passes finite values as-is)
+    {
+        SpeakParams q = p; q.soften = 1.0f;
+        speakFrame(src.data(), W, H, q, dst.data());
+        const uint64_t h = frameHash(dst);
+        check(h == 0x9b8c6f46eff8ae47ull, "G58a finite input: Softening 1 output is bit-identical to the unguarded build",
+              std::to_string(h).c_str());
+    }
+    const size_t at = (static_cast<size_t>(64) * W + 96) * 4;
+    for (int kind = 0; kind < 2; ++kind) {
+        src = m3Card(W, H);
+        src[at + 1] = kind == 0 ? std::numeric_limits<float>::quiet_NaN() : std::numeric_limits<float>::infinity();
+        const int b0 = badCount(0.0f), b1 = badCount(1.0f);
+        char nm[120], dt[80];
+        snprintf(nm, sizeof(nm), "G58%c %s input: non-finite pixels with Softening 1 == with Softening 0",
+                 kind == 0 ? 'b' : 'c', kind == 0 ? "NaN" : "Inf");
+        snprintf(dt, sizeof(dt), "(%d vs %d of %d)", b1, b0, W * H);
+        check(b1 == b0 && b0 <= 1, nm, dt);
+    }
+}
+
 static void gateChromaticAberration()
 {
     printf("G56 Chromatic aberration: centre fixed, R out / B in by the stated amount, G untouched, adds to weave\n");
@@ -3044,6 +3092,7 @@ int main()
     gateHighlightRebuild();
     gateFlicker();
     gateSoften();
+    gateSoftNaN();
     gateChromaticAberration();
     gateGroupEnables();
     printf("\n%s (%d failures)\n", g_fail ? "FAILED" : "ALL GATES GREEN", g_fail);

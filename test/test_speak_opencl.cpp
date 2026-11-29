@@ -14,6 +14,7 @@
 
 #include <cstdio>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 #include "SpeakParams.h"
@@ -157,14 +158,20 @@ static void runSrc(int W, int H, const SpeakParams& p, const char* label, int mo
     std::vector<float> gpu(n);
     clEnqueueReadBuffer(g_q, dstBuf, CL_TRUE, 0, bytes, gpu.data(), 0, NULL, NULL);
 
-    double maxd = 0.0, sumd = 0.0; size_t nOver = 0;
+    double maxd = 0.0, sumd = 0.0; size_t nOver = 0, badCpu = 0, badGpu = 0;
     for (size_t i = 0; i < n; ++i) {
+        // mode 3 (a deliberately non-finite input pixel): non-finite values are
+        // counted per backend instead of compared, finite ones strictly
+        if (mode == 3 && (!std::isfinite(cpu[i]) || !std::isfinite(gpu[i]))) {
+            badCpu += !std::isfinite(cpu[i]); badGpu += !std::isfinite(gpu[i]); continue;
+        }
         const double d = std::fabs(static_cast<double>(gpu[i]) - cpu[i]);
         if (d > maxd) maxd = d; sumd += d; if (d > 5e-3) nOver++;
     }
     const double meand = sumd / n;
     bool pass;
-    if (mode == 1)      pass = (meand < 5e-5) && (nOver <= 400);                 // scope: hudOK
+    if (mode == 3)      pass = (maxd < 5e-3) && (meand < 1e-4) && (badGpu == badCpu) && (badCpu <= 4);
+    else if (mode == 1) pass = (meand < 5e-5) && (nOver <= 400);                 // scope: hudOK
     else if (mode == 2) pass = (meand < 1e-5) && (nOver <= 64) && (maxd < 0.30); // bake gamut-edge boundary flips
     else                pass = (maxd < 5e-3) && (meand < 1e-4);                  // strict
     printf("  [%s] %-30s max %.2e  mean %.2e  over %zu\n", pass ? "PASS" : "FAIL", label, maxd, meand, nOver);
@@ -576,6 +583,20 @@ int main()
       p.exposure = 0.5f; p.sceneWhite = 1.5f; p.flickerAmount = 0.2f; p.flickerSpeed = 0.5f;
       p.soften = 0.8f; p.chromaAb = 0.9f;
       runHot(353, 225, p, "everything at once + M3, 353x225", 0); }
+
+    // One non-finite input pixel must stay one pixel through the softening
+    // pyramid (its source is bloomFinite-guarded like bloom's): mode 3 counts
+    // the non-finite values on each backend and requires the same <= 4.
+    printf("  -- non-finite input containment (softening + bloom) --\n");
+    for (int kind = 0; kind < 2; ++kind) {
+        std::vector<float> f = makeHotFrame(W, H);
+        f[(static_cast<size_t>(H / 2) * W + W / 3) * 4 + 1] =
+            kind == 0 ? std::numeric_limits<float>::quiet_NaN() : std::numeric_limits<float>::infinity();
+        SpeakParams p = halParams(); p.profile.halAmount = 0.0f; p.enableDiffusion = 1; p.soften = 1.0f;
+        runSrc(W, H, p, kind == 0 ? "softening 1, one NaN pixel" : "softening 1, one Inf pixel", 3, f);
+        p.profile.bloomAmount = 0.4f; p.enableGrain = 1; p.profile.grainAmount = 0.5f; p.frameIndex = 3;
+        runSrc(W, H, p, kind == 0 ? "softening + bloom + grain, NaN" : "softening + bloom + grain, Inf", 3, f);
+    }
 
     printf("\n%s (%d failures)\n", g_fail ? "PARITY FAILED" : "PARITY GREEN", g_fail);
     return g_fail ? 1 : 0;
