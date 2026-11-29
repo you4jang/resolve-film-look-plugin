@@ -42,6 +42,44 @@ DaVinci Resolve용 오픈소스 필름 룩 OpenFX 플러그인입니다. Resolve
 
 ## 설치
 
+### 다른 컴퓨터에서 쓰려면
+
+플러그인은 컴퓨터마다 따로 설치해야 합니다. Resolve 프로젝트에는 플러그인 설정값만 저장되므로, 프로젝트를 옮겨도 그 컴퓨터에 플러그인이 없으면 노드가 동작하지 않습니다. 컴퓨터 종류에 맞는 방법을 골라 주세요.
+
+| 대상 컴퓨터 | 방법 | 안내 |
+| --- | --- | --- |
+| Mac (Apple Silicon·Intel, macOS 11 이상) | 소스를 받아 직접 빌드 (권장) | 아래 "macOS: 소스에서 직접 빌드하는 경우" |
+| Mac | 이미 빌드한 번들을 복사 | 아래 "macOS: 빌드된 번들을 다른 Mac으로 옮기는 경우" |
+| Mac | 릴리스 zip 사용 | 아래 "macOS: 릴리스 zip을 받은 경우". GitHub Releases에 zip이 게시된 경우에만 해당합니다 |
+| Windows | 소스를 받아 CMake로 빌드 | 아래 "Windows (미검증)" |
+| Linux | `plugin/Makefile`로 빌드 | 빌드와 실행 모두 검증하지 않았습니다 |
+
+어느 방법이든 마지막에는 `KeeKeeResolverFilmLook.ofx.bundle` 폴더가 통째로 OFX 플러그인 폴더에 들어가야 합니다.
+
+- macOS: `/Library/OFX/Plugins`
+- Windows: `C:\Program Files\Common Files\OFX\Plugins`
+- Linux: `/usr/OFX/Plugins`
+
+스톡 테이블이 번들 안(`Contents/Resources`)에 들어 있으므로 `.ofx` 파일 하나만 옮기면 Film Stock을 고를 때 오류가 납니다. 설치한 뒤에는 Resolve를 다시 시작하고, Color 페이지의 Effects > OpenFX > KeeKee에서 플러그인을 확인해 주세요.
+
+같은 프로젝트를 여러 컴퓨터에서 열 때는 **같은 버전의 플러그인**을 설치해 주세요. 버전이 다르면 파라미터 구성이 달라 결과가 달라질 수 있습니다.
+
+### macOS: 빌드된 번들을 다른 Mac으로 옮기는 경우
+
+한 Mac에서 빌드한 번들은 universal 바이너리(arm64 + x86_64)라서 다른 Mac에서도 그대로 쓸 수 있습니다.
+
+1. 빌드한 Mac의 `plugin/KeeKeeResolverFilmLook.ofx.bundle` 폴더를 zip으로 묶어 옮깁니다(USB, AirDrop, 공유 폴더 등).
+2. 옮긴 Mac에서 압축을 풀고, 차단 표시(quarantine)를 지운 뒤 복사합니다. AirDrop이나 인터넷으로 받은 파일에는 차단 표시가 붙기 때문입니다.
+
+   ```sh
+   xattr -dr com.apple.quarantine ~/Downloads/KeeKeeResolverFilmLook.ofx.bundle
+   sudo mkdir -p /Library/OFX/Plugins
+   sudo rm -rf /Library/OFX/Plugins/KeeKeeResolverFilmLook.ofx.bundle
+   sudo cp -R ~/Downloads/KeeKeeResolverFilmLook.ofx.bundle /Library/OFX/Plugins/
+   ```
+
+3. Resolve를 다시 시작합니다.
+
 ### macOS: 릴리스 zip을 받은 경우
 
 릴리스 zip(`KeeKeeResolverFilmLook-0.1.0-macOS-unsigned.zip`)은 Apple 서명·notarization을 하지 않은 빌드입니다. 그대로 설치하면 macOS가 플러그인을 차단하므로, 압축을 푼 뒤 차단 표시(quarantine)를 먼저 지워 주세요.
@@ -72,7 +110,7 @@ Xcode 없이 Command Line Tools만으로 빌드할 수 있습니다. 직접 빌�
 
 ```sh
 xcode-select --install          # Command Line Tools가 없을 때만
-git clone <이 저장소 주소>
+git clone https://github.com/you4jang/resolve-film-look-plugin.git
 cd resolve-film-look-plugin/plugin
 make
 sudo mkdir -p /Library/OFX/Plugins
@@ -84,7 +122,23 @@ sudo cp -R KeeKeeResolverFilmLook.ofx.bundle /Library/OFX/Plugins/
 
 ### Windows (미검증)
 
-릴리스의 `KeeKeeResolverFilmLook-0.1.0-Windows-untested.zip`을 풀고 `Install KeeKee Resolver Film Look (Windows).bat`를 실행하거나, `KeeKeeResolverFilmLook.ofx.bundle` 폴더를 `C:\Program Files\Common Files\OFX\Plugins`에 복사해 주세요. zip 안의 `INSTALL-WINDOWS.txt`에 자세한 방법이 있습니다. Resolve 안에서 동작을 확인하지 않은 빌드입니다.
+Windows 빌드는 CI에서 컴파일만 확인했고, Resolve 안에서의 동작은 확인하지 않았습니다.
+
+**소스에서 빌드하는 경우** (Visual Studio 2022 C++ 빌드 도구, CMake, vcpkg 필요)
+
+```bat
+git clone https://github.com/you4jang/resolve-film-look-plugin.git
+cd resolve-film-look-plugin
+vcpkg install opencl:x64-windows
+cmake -B build -A x64 -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
+cmake --build build --config Release
+```
+
+빌드 폴더에 만들어진 `KeeKeeResolverFilmLook.ofx.bundle` 폴더를 `C:\Program Files\Common Files\OFX\Plugins`에 통째로 복사해 주세요. vcpkg 경로는 설치 위치에 맞게 바꿔 주세요.
+
+**릴리스 zip을 받은 경우** (GitHub Releases에 게시된 경우에만 해당)
+
+`KeeKeeResolverFilmLook-0.1.0-Windows-untested.zip`을 풀고 `Install KeeKee Resolver Film Look (Windows).bat`를 실행하거나, `KeeKeeResolverFilmLook.ofx.bundle` 폴더를 위 경로에 복사해 주세요. zip 안의 `INSTALL-WINDOWS.txt`에 자세한 방법이 있습니다.
 
 ### 플러그인이 목록에 보이지 않을 때
 
@@ -110,6 +164,10 @@ rm ~/Library/Application\ Support/Blackmagic\ Design/DaVinci\ Resolve/OFXPluginC
 6. Status Strip과 스코프는 렌더 결과에 그대로 찍히므로 출력 전에 꺼 주세요(기본값은 꺼짐).
 
 Film Stock을 쓰면 결과에 프린트의 톤 매핑이 이미 들어 있습니다. 이 노드 뒤에 DRT·ODT로 톤 매핑을 다시 넣지 마세요.
+
+## MCP로 Resolve를 연결해 쓰기
+
+AI 에이전트가 MCP로 Resolve를 조작해 여러 클립에 Look을 일괄 적용하는 방법과, 에이전트에게 줄 작업지침 프롬프트는 [docs/MCP.md](docs/MCP.md)에 있습니다. Resolve 스크립팅 API로는 노드에 플러그인을 직접 추가할 수 없어서, 플러그인 설정을 DRX 파일로 저장해 두고 적용하는 방식을 씁니다. 이 절차는 아직 실제로 검증하지 않았습니다.
 
 ## AI 영상 권장 워크플로
 
