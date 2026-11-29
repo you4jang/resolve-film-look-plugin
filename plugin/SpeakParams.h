@@ -89,8 +89,11 @@ typedef struct SpeakProfile
     // multiplies light rather than adding to it. Applied in the density domain
     // of the finished look (print-referred), per RGB dye layer, independent
     // every frame. See speak_core.h applyGrain for the physics and the gates.
-    float grainAmount;    // 0 = off (bit-exact identity)
+    float grainAmount;    // 0 = off (bit-exact identity); 1 = the 35mm reference
     float grainSize;      // grain pitch as % of FRAME HEIGHT (format-relative)
+    float grainRough;     // 0..1: mix in pixel-scale noise (spectrum up); 0 = off
+    float grainSoft;      // 0..1: mix in the band one octave lower (spectrum down); 0 = off
+    float grainColor;     // 0..1: 0 = one shared field (mono), 1 = independent dye layers
 
     // ---- Bloom / veiling glare (Phase 4, spec 1B.5) ----
     // Optical glare on the VIEWED image, sited in linear after the print: an

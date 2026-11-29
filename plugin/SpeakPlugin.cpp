@@ -36,8 +36,9 @@
     "Color Management delivers).\n\n" \
     "It models the photochemical chain: a Hurter-Driffield negative and print " \
     "tone scale with printer-light timing (Stock Family presets), subtractive dye " \
-    "colour and split toning, optical halation / bloom / veil / vignette (Format " \
-    "presets set grain size and halation radius together), density-domain grain, " \
+    "colour and split toning, optical halation / bloom / veil / vignette, " \
+    "density-domain grain with Roughness / Softness shaping (Film Gauge presets " \
+    "set grain amount, grain size and halation radius together), " \
     "and a deterministic gate weave. Every claim is shown on screen — the H&D and " \
     "density scopes, the isolated Grain / Halation / Bloom views, and an optional " \
     "status strip that says what the grain matte is doing right now.\n\n" \
@@ -164,6 +165,9 @@ public:
         m_EnableGrain   = fetchBooleanParam("enableGrain");
         m_GrainAmount   = fetchDoubleParam("grainAmount");
         m_GrainSize     = fetchDoubleParam("grainSize");
+        m_GrainRough    = fetchDoubleParam("grainRough");
+        m_GrainSoft     = fetchDoubleParam("grainSoft");
+        m_GrainColor    = fetchDoubleParam("grainColor");
         m_MatteSource   = fetchChoiceParam("matteSource");
         m_GrainMatte    = fetchBooleanParam("grainMatte");   // v0.3 legacy, secret
         m_GrainMatteFloor = fetchDoubleParam("grainMatteFloor");
@@ -245,16 +249,21 @@ public:
             m_PrintShoulder->setValue(sh);
             m_Toe->setValue(toe);
         }
-        // Format preset: one physical size, three frames — writes Grain Size
-        // and Halation Radius together (SPEC-1.0 §3). An applier, not a
-        // state: it sets the sliders and leaves them yours.
+        // Film Gauge preset: six frames — writes Grain, Grain Size, Grain
+        // Roughness (and Softness 0) and Halation Radius together (M1,
+        // extending SPEC-1.0 §3). An applier, not a state: it sets the
+        // sliders and leaves them yours. It never touches Enable Grain /
+        // Enable Light, nor Grain Colour (a look choice, not a gauge one).
         if (p_ParamName == "formatPreset") {
             int fp = 0; m_FormatPreset->getValue(fp);
             if (fp != SPEAK_FMT_LEAVE) {
-                float gs = 0.0f, hr = 0.0f;
-                speakcore::formatDefaults(fp, gs, hr);
+                float gs = 0.0f, hr = 0.0f, ga = 0.0f, gr = 0.0f;
+                speakcore::formatDefaults(fp, gs, hr, ga, gr);
                 m_GrainSize->setValue(gs);
                 m_HalRadius->setValue(hr);
+                m_GrainAmount->setValue(ga);
+                m_GrainRough->setValue(gr);
+                m_GrainSoft->setValue(0.0);
             }
         }
         if (p_ParamName == "enableTone" || p_ParamName == "enableDye" ||
@@ -328,6 +337,8 @@ private:
         const bool gr = m_EnableGrain->getValue();
         int ms = 0; m_MatteSource->getValue(ms);
         m_GrainAmount->setEnabled(gr); m_GrainSize->setEnabled(gr);
+        m_GrainRough->setEnabled(gr); m_GrainSoft->setEnabled(gr);
+        m_GrainColor->setEnabled(gr);
         m_MatteSource->setEnabled(gr);
         m_GrainMatteFloor->setEnabled(gr && (ms != SPEAK_MATTE_OFF || m_GrainMatte->getValue()));
     }
@@ -408,6 +419,9 @@ private:
         p.grainMatteFloor  = static_cast<float>(m_GrainMatteFloor->getValueAtTime(t));
         prof.grainAmount   = static_cast<float>(m_GrainAmount->getValueAtTime(t));
         prof.grainSize     = static_cast<float>(m_GrainSize->getValueAtTime(t));
+        prof.grainRough    = static_cast<float>(m_GrainRough->getValueAtTime(t));
+        prof.grainSoft     = static_cast<float>(m_GrainSoft->getValueAtTime(t));
+        prof.grainColor    = static_cast<float>(m_GrainColor->getValueAtTime(t));
         // Phase 4 optics, the rest: lens glare (bloom+veil, after the print),
         // cos^4 vignette (before the negative), and the gate's weave.
         prof.bloomAmount   = static_cast<float>(m_BloomAmount->getValueAtTime(t));
@@ -668,6 +682,9 @@ private:
     OFX::BooleanParam* m_EnableGrain;
     OFX::DoubleParam*  m_GrainAmount;
     OFX::DoubleParam*  m_GrainSize;
+    OFX::DoubleParam*  m_GrainRough;
+    OFX::DoubleParam*  m_GrainSoft;
+    OFX::DoubleParam*  m_GrainColor;
     OFX::ChoiceParam*  m_MatteSource;
     OFX::BooleanParam* m_GrainMatte;      // v0.3 legacy carrier, secret
     OFX::DoubleParam*  m_GrainMatteFloor;
@@ -938,25 +955,6 @@ void SpeakPluginFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, O
     sDefBool(p_Desc, page, "enableOptics", "Enable Light",
              "Toggle the whole optical group (vignette, halation, bloom, gate weave) to "
              "compare against the same grade without it.", false, grpLight);
-    {
-        OFX::ChoiceParamDescriptor* c = p_Desc.defineChoiceParam("formatPreset");
-        c->setLabels("Format", "Format", "Format");
-        c->setHint("Sets Halation Radius and Grain Size TOGETHER from one physical model: "
-                   "grain and halation are physical sizes on the film, so smaller formats "
-                   "carry them LARGER relative to the frame — shooting Super 16 does not "
-                   "shrink the grain, it shrinks the frame around it. Modelled from a "
-                   "~10 um grain cluster and the ~0.23 mm base-reflection ring against "
-                   "each format's aperture height (18.66 / 9.35 / 7.49 mm); the ratios "
-                   "are geometry, not measurements of any stock. An applier: it moves "
-                   "the two sliders and leaves them yours.");
-        c->appendOption("\xE2\x80\x94 (leave as set)");
-        c->appendOption("Super 35 (4-perf)");
-        c->appendOption("35mm 2-perf");
-        c->appendOption("Super 16");
-        c->setDefault(SPEAK_FMT_LEAVE);
-        c->setParent(*grpLight);
-        page->addChild(*c);
-    }
     sDefDouble(p_Desc, page, "halAmount", "Halation",
                "How much scattered light re-exposes the negative. 0 is off and is bit-exact "
                "identity — the whole scatter pass is skipped. Raise for the red bloom around "
@@ -1029,15 +1027,65 @@ void SpeakPluginFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, O
 
     sDefBool(p_Desc, page, "enableGrain", "Enable Grain",
              "Toggle the grain stage to compare.", false, grpGrain);
+    {
+        OFX::ChoiceParamDescriptor* c = p_Desc.defineChoiceParam("formatPreset");
+        c->setLabels("Film Gauge", "Film Gauge", "Gauge");
+        c->setHint("Sets Grain, Grain Size, Grain Roughness (Softness to 0) and Halation "
+                   "Radius TOGETHER for a film gauge. A smaller frame is magnified more to "
+                   "fill the screen, so its grain reads louder and coarser. With G = "
+                   "(18.66 / frame height)^0.8 — aperture heights Super 8 4.01, 16mm 7.49, "
+                   "Super 16 7.41, 35mm 2-perf 9.35, Super 35 18.66, 65mm 23.01 mm: Grain = G "
+                   "(Super 8 ~3.4, 16mm ~2.1, Super 35 1.0, 65mm ~0.85), Grain Size = 0.148 x G "
+                   "(Super 35 ~1.6 px at 1080p, Super 8 ~5.5 px), Roughness = 0.3 x (G - 1) up "
+                   "to 0.8 (0 at Super 35 and 65mm). These grain values are MODELLED, not "
+                   "measurements of any stock. Halation Radius stays physical: the ~0.23 mm "
+                   "base-reflection ring divided by the frame height. An applier: it moves "
+                   "the sliders and leaves them yours; it does not switch Enable Grain or "
+                   "Enable Light on, and leaves Grain Colour alone.");
+        c->appendOption("\xE2\x80\x94 (leave as set)");
+        c->appendOption("Super 8");
+        c->appendOption("16mm");
+        c->appendOption("Super 16");
+        c->appendOption("35mm 2-perf");
+        c->appendOption("Super 35 (4-perf)");
+        c->appendOption("65mm");
+        c->setDefault(SPEAK_FMT_LEAVE);
+        c->setParent(*grpGrain);
+        page->addChild(*c);
+    }
     sDefDouble(p_Desc, page, "grainAmount", "Grain",
                "Granularity: the RMS density fluctuation, rising with density (sqrt(D), the "
-               "published granularity-vs-density behaviour family; the scale constant is our "
-               "modelled default, not a measured stock). 0 = off, bit-exact.",
-               0.0, 0.0, 1.0, 0.01, grpGrain);
+               "published granularity-vs-density behaviour family). 1.0 is the Super 35 "
+               "reference: at 1080p it moves an 18% gray Rec.709 frame by ~0.012 RMS (~3 of "
+               "255) per channel — a MODELLED level, not a measured stock. Smaller gauges "
+               "need more (Film Gauge writes up to ~3.4); 4 is the ceiling. 0 = off, "
+               "bit-exact.",
+               0.0, 0.0, 4.0, 0.01, grpGrain);
     sDefDouble(p_Desc, page, "grainSize", "Grain Size",
                "Grain pitch as a percentage of frame HEIGHT, so the physical size holds from "
-               "proxy to full res. 0.10 is a fine 35mm-scan feel (~2px at UHD); bigger reads "
-               "as faster, chunkier stock.", 0.10, 0.05, 0.60, 0.01, grpGrain);
+               "proxy to full res. 0.15 is the Super 35 gauge (~1.6 px at 1080p); the Super 8 "
+               "gauge writes ~0.51. Bigger reads as a smaller gauge or a faster, chunkier stock.",
+               0.15, 0.05, 1.5, 0.01, grpGrain);
+    sDefDouble(p_Desc, page, "grainRough", "Grain Roughness",
+               "Mixes pixel-scale noise into the grain: harder, grittier clumps. Moves the "
+               "grain's spectrum toward finer detail while the overall RMS holds (within "
+               "~10%). At 1, half the grain's power is pixel-scale. 0 = the plain grain, "
+               "bit-exact.",
+               0.0, 0.0, 1.0, 0.01, grpGrain);
+    sDefDouble(p_Desc, page, "grainSoft", "Grain Softness",
+               "Mixes in the same grain one octave larger: rounder, mushier clumps. Moves "
+               "the spectrum toward coarser detail while the overall RMS holds (within "
+               "~10%). At 1, half the grain's power is the larger octave. 0 = the plain "
+               "grain, bit-exact.",
+               0.0, 0.0, 1.0, 0.01, grpGrain);
+    sDefDouble(p_Desc, page, "grainColor", "Grain Colour",
+               "How independently the three dye layers' grain moves. 0 = monochrome grain "
+               "(one shared pattern in R, G and B — grain shows as light/dark only); 1 = fully "
+               "independent layers (strong colour speckle at heavy amounts). In between the "
+               "channels are correlated by 1 - Colour. Each channel's grain strength is the "
+               "same at every setting; lower values read as more luma grain because the "
+               "channels move together. 0.3 is a modelled default, not a measured stock.",
+               0.3, 0.0, 1.0, 0.01, grpGrain);
     {
         // v1.0 (SPEC-1.0 §1): the matte source is a CHOICE, never a fallback.
         OFX::ChoiceParamDescriptor* c = p_Desc.defineChoiceParam("matteSource");

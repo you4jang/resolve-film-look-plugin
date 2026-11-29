@@ -283,6 +283,26 @@ int main()
     { SpeakParams p = baseParams(); p.enableGrain = 1; p.profile.grainAmount = 0.7f;
       p.frameIndex = 13;
       run(device, queue, W, H, p, "grain next frame (boils)", 0); }
+    { SpeakParams p = baseParams(); p.enableGrain = 1; p.profile.grainAmount = 2.0f;
+      p.profile.grainSize = 0.6f; p.profile.grainRough = 1.0f; p.frameIndex = 12;
+      run(device, queue, W, H, p, "grain shape: roughness 1", 0); }
+    { SpeakParams p = baseParams(); p.enableGrain = 1; p.profile.grainAmount = 2.0f;
+      p.profile.grainSize = 0.6f; p.profile.grainSoft = 1.0f; p.frameIndex = 12;
+      run(device, queue, W, H, p, "grain shape: softness 1", 0); }
+    { SpeakParams p = baseParams(); p.enableGrain = 1; p.profile.grainAmount = 3.4f;
+      p.profile.grainSize = 0.69f; p.profile.grainRough = 0.35f; p.profile.grainSoft = 0.6f;
+      p.frameIndex = 21;
+      run(device, queue, W, H, p, "grain shape: Super 8 amount, rough 0.35 + soft 0.6", 0); }
+    { SpeakParams p = baseParams(); p.enableGrain = 1; p.profile.grainAmount = 2.0f;
+      p.profile.grainSize = 0.6f; p.profile.grainColor = 0.0f; p.frameIndex = 12;
+      run(device, queue, W, H, p, "grain colour 0 (mono)", 0); }
+    { SpeakParams p = baseParams(); p.enableGrain = 1; p.profile.grainAmount = 2.0f;
+      p.profile.grainSize = 0.6f; p.profile.grainColor = 1.0f; p.frameIndex = 12;
+      run(device, queue, W, H, p, "grain colour 1 (independent layers)", 0); }
+    { SpeakParams p = baseParams(); p.enableGrain = 1; p.profile.grainAmount = 3.4f;
+      p.profile.grainSize = 0.51f; p.profile.grainRough = 0.73f; p.profile.grainColor = 0.5f;
+      p.frameIndex = 22;
+      run(device, queue, W, H, p, "grain colour 0.5 + Super 8 preset values", 0); }
     { SpeakParams p = baseParams(); p.enableGrain = 1; p.profile.grainAmount = 0.7f;
       p.matteSource = SPEAK_MATTE_ALPHA; p.grainMatteFloor = 0.3f; p.frameIndex = 12;
       run(device, queue, W, H, p, "grain + alpha-ramp matte", 0); }

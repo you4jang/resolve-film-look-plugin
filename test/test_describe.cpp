@@ -324,6 +324,21 @@ static bool paramDefaultIs(const char* name, int expect)
     return it != ps->i.end() && !it->second.empty() && it->second[0] == expect;
 }
 
+static bool paramDoubleIs(const char* name, const char* prop, double expect)
+{
+    PropSet* ps = findParam(name);
+    if (!ps) return false;
+    auto it = ps->d.find(prop);
+    return it != ps->d.end() && !it->second.empty() && it->second[0] == expect;
+}
+static size_t paramOptionCount(const char* name)
+{
+    PropSet* ps = findParam(name);
+    if (!ps) return 0;
+    auto it = ps->s.find(kOfxParamPropChoiceOption);
+    return it != ps->s.end() ? it->second.size() : 0;
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 2) { fprintf(stderr, "usage: %s <plugin.ofx>\n", argv[0]); return 2; }
@@ -426,6 +441,27 @@ int main(int argc, char** argv)
                   "statusStrip defaults to off");
             check(paramDefaultIs("inputColorSpace", kExpectInputCS),
                   "inputColorSpace defaults to Rec.709 (Gamma 2.4)");
+            // M1 grain surface: Grain runs 0..4 (1.0 = the Super 35
+            // reference), Grain Size reaches Super 8, Roughness / Softness
+            // exist at 0..1 defaulting to 0, Film Gauge lists six gauges.
+            check(paramDoubleIs("grainAmount", kOfxParamPropMin, 0.0) &&
+                  paramDoubleIs("grainAmount", kOfxParamPropMax, 4.0) &&
+                  paramDoubleIs("grainAmount", kOfxParamPropDisplayMax, 4.0),
+                  "grainAmount range is 0..4");
+            check(paramDoubleIs("grainSize", kOfxParamPropMax, 1.5),
+                  "grainSize reaches 1.5% of height (Super 8)");
+            check(paramDoubleIs("grainRough", kOfxParamPropDefault, 0.0) &&
+                  paramDoubleIs("grainRough", kOfxParamPropMax, 1.0),
+                  "grainRough exists, 0..1, default 0");
+            check(paramDoubleIs("grainSoft", kOfxParamPropDefault, 0.0) &&
+                  paramDoubleIs("grainSoft", kOfxParamPropMax, 1.0),
+                  "grainSoft exists, 0..1, default 0");
+            check(paramDoubleIs("grainColor", kOfxParamPropDefault, 0.3) &&
+                  paramDoubleIs("grainColor", kOfxParamPropMin, 0.0) &&
+                  paramDoubleIs("grainColor", kOfxParamPropMax, 1.0),
+                  "grainColor exists, 0..1, default 0.3");
+            check(paramOptionCount("formatPreset") == 7 && paramDefaultIs("formatPreset", 0),
+                  "Film Gauge lists (leave as set) + 6 gauges, default leave");
         }
 
         st = plug->mainEntry(kOfxActionUnload, nullptr, nullptr, nullptr);

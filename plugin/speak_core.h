@@ -634,8 +634,9 @@ static inline void halAccumPixel(float* arena, int W, int H, int L, int nLev,
 // POSITIVE print means the shadows are the loud end, exactly the "shadow-loud"
 // behaviour the design study measured on real footage. So:
 //     D_c' = D_c + amount * kGrainScale * sqrt(min(D_c, cap)) * n_c(x, y, frame)
-// applied per RGB DYE LAYER (independent noise per channel — film's layers are
-// separate emulsions) in the density domain of the FINISHED look
+// applied per RGB DYE LAYER (film's layers are separate emulsions; how
+// independent their noise is, is the Colour control — see applyGrain) in the
+// density domain of the FINISHED look
 // (print-referred), then viewed back through 10^-D.
 //
 // The sqrt(D) shape is the published granularity-vs-density behaviour family
@@ -673,8 +674,19 @@ static inline void halAccumPixel(float* arena, int W, int H, int L, int nLev,
 // grainMatteFloor is the amount kept where the matte is 0. Consume-on-use:
 // any active source forces the OUTPUT alpha opaque (maskExternal) — the matte
 // never rides past its consumer.
+//
+// THE M1 REFERENCE (a MODELLED level, not a measured stock). grainAmount 1.0
+// is the Super 35 gauge: at 1080p, Rec.709 Gamma 2.4 in, uniform 18% gray,
+// Neutral Film Tone at strength 1, working-space out, the Super 35 pitch, the
+// output code values carry an RMS of 0.012 per channel (~3 of 255). That is
+// what kGrainScale is tuned to (gate G49). The slider runs 0..4 so smaller
+// gauges (whose presets write amounts up to ~3.4) and a heavy look fit.
+// Measured before M1 at the same condition: 0.0105 (kGrainScale 0.045) — the
+// RMS was never lost to the 1 px floor (every field here is variance-
+// normalized, so the RMS does not depend on the pitch); the slider ceiling
+// of 1.0 was the limit.
 // ---------------------------------------------------------------------------
-static const float kGrainScale = 0.045f;  // sigma_D at D=1, amount=1 (modelled default)
+static const float kGrainScale = 0.0513f; // sigma_D at D=1, amount=1 (modelled default; G49)
 static const float kGrainDCap  = 4.0f;    // density cap feeding sqrt (deep-shadow safety)
 
 // Integer hash noise in [-1,1] — TEXTUALLY Hush's hashNoise (nr_core.h): pure
@@ -720,6 +732,32 @@ static inline float grainBand(float x, float y, float sizePx, uint32_t f, uint32
             grainLattice(x, y, sizePx * 2.0f, f, ch + 8u)) * 0.70710678f;
 }
 
+// Grain SHAPE (M1): Roughness and Softness move the spectrum, not the RMS.
+// Every component below has the same variance as grainBand (the hash is
+// uniform on [-1,1], var 1/3; the variance-normalized lattice keeps 1/3; the
+// octave difference times 1/sqrt(2) keeps 1/3), and the components are
+// independent (distinct salts), so an EQUAL-POWER mix — weights whose
+// squares sum to 1 — holds the variance while the spectrum moves:
+//   Roughness: per-pixel hash noise (white, the highest frequency the grid
+//              holds) — harder, grittier clumps. Spectrum moves UP.
+//   Softness:  the same bandpass one octave LOWER (2x pitch) — rounder,
+//              mushier clumps. Spectrum moves DOWN.
+// Each control takes at most HALF the power at 1, so the gauge's own band
+// always stays in the mix (the Grain Size control keeps meaning something).
+// At Roughness 0 and Softness 0 the field is grainBand itself, bit for bit
+// (gated: G50a); the extra octaves are not even evaluated.
+static inline float grainField(float x, float y, float sizePx, uint32_t f, uint32_t ch,
+                               float rough, float soft)
+{
+    const float nb = grainBand(x, y, sizePx, f, ch);
+    if (rough <= 0.0f && soft <= 0.0f) return nb;
+    const float wr = 0.5f * rough, ws = 0.5f * soft;   // power shares
+    const float nr = grainHash(static_cast<uint32_t>(x), static_cast<uint32_t>(y), f, ch + 16u);
+    const float ns = (grainLattice(x, y, sizePx * 2.0f, f, ch + 24u) -
+                      grainLattice(x, y, sizePx * 4.0f, f, ch + 32u)) * 0.70710678f;
+    return std::sqrt(1.0f - wr - ws) * nb + std::sqrt(wr) * nr + std::sqrt(ws) * ns;
+}
+
 // Grain pitch in px: % of frame height (a physical size on the film scales with
 // the frame, never with pixel count — same format-relative logic as halation),
 // floored at 1 px (a sub-pixel lattice cannot be represented and aliases).
@@ -751,12 +789,27 @@ static inline void applyGrain(float& r, float& g, float& b, float conf,
     if (a <= 0.0f) return;
     const uint32_t fr = static_cast<uint32_t>(pr.frameIndex);
     const float fx = static_cast<float>(x), fy = static_cast<float>(y);
+    // Colour (M1): one SHARED field (salt 48 — clear of the per-channel
+    // salts 0..34) mixed equal-power into every dye layer:
+    //     n = sqrt(1-c) * n_mono + sqrt(c) * n_channel
+    // Per-channel variance is unchanged (gated: G51e), the inter-channel
+    // correlation is 1-c (G51b-d), so luma grain grows as c falls while each
+    // channel's RMS holds. c = 1 skips the mix: the per-channel grain bit
+    // for bit (G51a). Real colour negative's dye layers are not independent
+    // (they image the same scene through overlapping sensitivities); fully
+    // independent layers read as colour confetti at heavy amounts.
+    const float col = pr.profile.grainColor;
+    const float nm = (col < 1.0f)
+                   ? grainField(fx, fy, sz, fr, 48u, pr.profile.grainRough, pr.profile.grainSoft)
+                   : 0.0f;
     float* ch3[3] = { &r, &g, &b };
     for (int c = 0; c < 3; ++c) {
         const float D = density10(*ch3[c]);
         const float Dc = D < 0.0f ? 0.0f : (D > kGrainDCap ? kGrainDCap : D);
         const float sigmaD = a * std::sqrt(Dc);
-        const float n = grainBand(fx, fy, sz, fr, static_cast<uint32_t>(c));
+        float n = grainField(fx, fy, sz, fr, static_cast<uint32_t>(c),
+                             pr.profile.grainRough, pr.profile.grainSoft);
+        if (col < 1.0f) n = std::sqrt(1.0f - col) * nm + std::sqrt(col) * n;
         *ch3[c] = pow10f(-(D + sigmaD * n));
     }
 }
@@ -2051,9 +2104,12 @@ static inline SpeakProfile neutralProfile()
     // precision claim, and the hint does not make one.
     p.halAmount = 0.0f; p.halRadius = 1.0f; p.halThresh = 0.6f;
     // Grain: OFF by default (amount 0 => bit-exact identity). The size default
-    // is a fine-grain pitch of 0.10% of frame height (~1.1 px at 1080p, ~2.2 px
-    // at UHD — the same physical size on the frame at both, which is the point).
-    p.grainAmount = 0.0f; p.grainSize = 0.10f;
+    // is the Super 35 gauge pitch, ~0.15% of frame height (~1.6 px at 1080p,
+    // ~3.2 px at UHD — the same physical size on the frame at both, which is
+    // the point), so amount 1.0 at the default size is the M1 reference.
+    // Roughness / Softness default to 0 (the plain bandpass).
+    p.grainAmount = 0.0f; p.grainSize = 0.15f; p.grainRough = 0.0f; p.grainSoft = 0.0f;
+    p.grainColor = 0.3f;
     // Bloom: OFF by default (amount 0 => bit-exact identity). Radius and veil
     // are MODELLED defaults for a clean projection path — a wider spread than
     // halation's base-reflection ring (glare comes from the whole optical
@@ -2150,41 +2206,70 @@ static inline void stockHandleDefaults(int preset, float& contrast,
 }
 
 // ---------------------------------------------------------------------------
-// FORMAT PRESETS (v1.0, SPEC-1.0 §3) — one physical size, three frames.
+// FILM GAUGE PRESETS (M1; extends the v1.0 Format presets, SPEC-1.0 §3) —
+// six frames.
 //
-// Grain pitch and halation radius are PHYSICAL sizes on the film, so their
-// %-of-frame-height values scale inversely with the format's frame height:
-// shooting Super 16 does not shrink the grain, it shrinks the frame around
-// it. One modelled pair — a ~10 um effective grain cluster and the ~0.23 mm
-// base-reflection (TIR) halation ring already modelled in neutralProfile —
-// divided by each format's camera-aperture height:
-//     Super 35, 4-perf   18.66 mm
+// The halation radius is a PHYSICAL size on the film, so its %-of-frame-
+// height value scales inversely with the gauge's frame height: the ~0.23 mm
+// base-reflection (TIR) ring already modelled in neutralProfile, divided by
+// each gauge's camera-aperture height:
+//     Super 8             4.01 mm
+//     16mm                7.49 mm
+//     Super 16            7.41 mm
 //     35mm 2-perf         9.35 mm
-//     Super 16            7.49 mm
-// MODELLED defaults, stated as such (no stock was measured); the point is
-// the RATIOS, which are geometry, not opinion. Gated: G47 pins
-// size% x height == const across the table, both columns.
+//     Super 35, 4-perf   18.66 mm   (the reference: grain amount 1.0)
+//     65mm, 5-perf      23.01 mm
+//
+// The GRAIN columns are MODELLED values, not geometry. A smaller frame is
+// magnified more to fill the same screen, so its grain reads louder and
+// coarser; with G = (18.66 / h)^0.8 (the magnification with a softened
+// exponent — viewers and scanners average part of it away):
+//     amount     = G                         Super 8 ~3.4, 16mm ~2.1, 65mm ~0.85
+//     size %H    = 0.148 * G                 Super 35 0.148% (~1.6 px at 1080p,
+//                                            ~27.6 um on the S35 frame);
+//                                            Super 8 ~0.51% (~5.5 px)
+//     roughness  = min(0.8, 0.3 * (G - 1)),  0 for G <= 1
+//                                            Super 8 ~0.73, 16mm ~0.32
+// The size uses the softened exponent, not the physical 1/h, because a
+// physical scaling only grew soft blobs on the big magnifications (the M1
+// Super 8 render read as smeared colour, not grain); the roughness puts the
+// pixel-scale bite back that a magnified real clump edge keeps. Softness is
+// written 0 by the applier. Gated: G47 pins every formula, the halation
+// size% x height == const, and monotonicity; G49 pins the reference strength.
 // ---------------------------------------------------------------------------
 #define SPEAK_FMT_LEAVE   0   // "leave as set" — the preset applier's rest state
-#define SPEAK_FMT_S35     1
-#define SPEAK_FMT_2PERF   2
+#define SPEAK_FMT_S8      1
+#define SPEAK_FMT_16MM    2
 #define SPEAK_FMT_S16     3
+#define SPEAK_FMT_2PERF   4
+#define SPEAK_FMT_S35     5
+#define SPEAK_FMT_65MM    6
 
 static inline float formatHeightMm(int fmt)
 {
-    if (fmt == SPEAK_FMT_S35)   return 18.66f;
+    if (fmt == SPEAK_FMT_S8)    return 4.01f;
+    if (fmt == SPEAK_FMT_16MM)  return 7.49f;
+    if (fmt == SPEAK_FMT_S16)   return 7.41f;
     if (fmt == SPEAK_FMT_2PERF) return 9.35f;
-    if (fmt == SPEAK_FMT_S16)   return 7.49f;
+    if (fmt == SPEAK_FMT_S35)   return 18.66f;
+    if (fmt == SPEAK_FMT_65MM)  return 23.01f;
     return 0.0f;
 }
-static const float kFmtGrainUm  = 10.0f;   // effective grain-cluster size, um
-static const float kFmtHalMm    = 0.23f;   // TIR onset ring (see neutralProfile)
+static const float kFmtGrainPct  = 0.148f;  // Super 35 grain pitch, % of height (MODELLED)
+static const float kFmtHalMm     = 0.23f;   // TIR onset ring (see neutralProfile)
+static const float kFmtRefHeight = 18.66f;  // Super 35 4-perf: grain amount 1.0
+static const float kFmtGrainExp  = 0.8f;    // softened magnification exponent (MODELLED)
 
-static inline void formatDefaults(int fmt, float& grainSizePct, float& halRadiusPct)
+static inline void formatDefaults(int fmt, float& grainSizePct, float& halRadiusPct,
+                                  float& grainAmount, float& grainRough)
 {
     const float h = formatHeightMm(fmt);
-    if (h <= 0.0f) { grainSizePct = 0.0f; halRadiusPct = 0.0f; return; }
-    grainSizePct = kFmtGrainUm * 0.001f / h * 100.0f;   // um -> mm -> % of height
+    grainRough = 0.0f;
+    if (h <= 0.0f) { grainSizePct = 0.0f; halRadiusPct = 0.0f; grainAmount = 0.0f; return; }
+    const float G = std::pow(kFmtRefHeight / h, kFmtGrainExp);
+    grainAmount  = G;
+    grainSizePct = kFmtGrainPct * G;
+    grainRough   = G <= 1.0f ? 0.0f : std::fmin(0.8f, 0.3f * (G - 1.0f));
     halRadiusPct = kFmtHalMm / h * 100.0f;
 }
 

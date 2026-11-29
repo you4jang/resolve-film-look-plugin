@@ -34,7 +34,8 @@ typedef struct SpeakProfile
     float dyeCouple[9]; float subSat[3];    float subSatKnee[3];
     float splitShadow[3]; float splitHigh[3]; float splitPivot; float splitBalance;
     float halAmount;    float halRadius;   float halThresh;
-    float grainAmount;  float grainSize;
+    float grainAmount;  float grainSize;   float grainRough; float grainSoft;
+    float grainColor;
     float bloomAmount;  float bloomRadius; float bloomVeil;
     float vignAmount;   float vignField;
     float weaveAmount;  float weaveSpeed;
@@ -458,7 +459,7 @@ inline void lookLinear(float r, float g, float b,
 }
 
 // ---- Grain (Phase 4) — see speak_core.h for the physics and the gates ----
-#define kGrainScale 0.045f
+#define kGrainScale 0.0513f
 #define kGrainDCap  4.0f
 
 inline float grainHash(uint ix, uint iy, uint f, uint ch)
@@ -490,6 +491,20 @@ inline float grainBand(float x, float y, float sizePx, uint f, uint ch)
     return (grainLattice(x, y, sizePx, f, ch) -
             grainLattice(x, y, sizePx * 2.0f, f, ch + 8u)) * 0.70710678f;
 }
+/* Grain shape (M1): equal-power mix of the band with per-pixel noise
+   (Roughness, spectrum up) and the band one octave lower (Softness,
+   spectrum down). 0/0 returns grainBand bit for bit. */
+inline float grainField(float x, float y, float sizePx, uint f, uint ch,
+                        float rough, float soft)
+{
+    float nb = grainBand(x, y, sizePx, f, ch);
+    if (rough <= 0.0f && soft <= 0.0f) return nb;
+    float wr = 0.5f * rough, ws = 0.5f * soft;
+    float nr = grainHash((uint)x, (uint)y, f, ch + 16u);
+    float ns = (grainLattice(x, y, sizePx * 2.0f, f, ch + 24u) -
+                grainLattice(x, y, sizePx * 4.0f, f, ch + 32u)) * 0.70710678f;
+    return sqrt(1.0f - wr - ws) * nb + sqrt(wr) * nr + sqrt(ws) * ns;
+}
 inline float grainSizePx(int H, const SpeakParams* pr)
 {
     float s = pr->profile.grainSize * 0.01f * (float)H;
@@ -515,12 +530,20 @@ inline void applyGrain(float* r, float* g, float* b, float conf,
     if (a <= 0.0f) return;
     uint fr = (uint)pr->frameIndex;
     float fx = (float)x, fy = (float)y;
+    /* Colour (M1): shared field (salt 48) mixed equal-power into each layer;
+       c = 1 skips the mix (per-channel grain bit for bit). */
+    float col = pr->profile.grainColor;
+    float nm = (col < 1.0f)
+             ? grainField(fx, fy, sz, fr, 48u, pr->profile.grainRough, pr->profile.grainSoft)
+             : 0.0f;
     for (int c = 0; c < 3; ++c) {
         float* ch = (c == 0) ? r : ((c == 1) ? g : b);
         float D = density10(*ch);
         float Dc = D < 0.0f ? 0.0f : (D > kGrainDCap ? kGrainDCap : D);
         float sigmaD = a * sqrt(Dc);
-        float n = grainBand(fx, fy, sz, fr, (uint)c);
+        float n = grainField(fx, fy, sz, fr, (uint)c,
+                             pr->profile.grainRough, pr->profile.grainSoft);
+        if (col < 1.0f) n = sqrt(1.0f - col) * nm + sqrt(col) * n;
         *ch = pow10f(-(D + sigmaD * n));
     }
 }

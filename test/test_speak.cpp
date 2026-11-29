@@ -37,14 +37,14 @@ static void gateLayout()
 {
     printf("G1 struct layout parity\n");
     // All-4-byte-field invariant: sizeof must equal the field count * 4.
-    const size_t profFields = 79;   // see SpeakParams.h; keep in sync (+3 hal +2 grain +3 bloom +2 vign +2 weave)
+    const size_t profFields = 82;   // see SpeakParams.h; keep in sync (+3 hal +5 grain +3 bloom +2 vign +2 weave)
     // v1.0: 16 v0.3 runtime fields + matteKeyMissing + statusStrip +
     // statusText[28] = 46 ahead of the profile, then maskExternal after it.
     const size_t parFields  = 47 + profFields;
     check(sizeof(float) == 4 && sizeof(int) == 4, "float/int are 4 bytes");
-    check(sizeof(SpeakProfile) == profFields * 4, "sizeof(SpeakProfile)==316",
+    check(sizeof(SpeakProfile) == profFields * 4, "sizeof(SpeakProfile)==328",
           (std::to_string(sizeof(SpeakProfile))).c_str());
-    check(sizeof(SpeakParams) == parFields * 4, "sizeof(SpeakParams)==504",
+    check(sizeof(SpeakParams) == parFields * 4, "sizeof(SpeakParams)==516",
           (std::to_string(sizeof(SpeakParams))).c_str());
     check(offsetof(SpeakParams, profile) == 46 * 4, "profile offset==184",
           (std::to_string(offsetof(SpeakParams, profile))).c_str());
@@ -52,19 +52,25 @@ static void gateLayout()
           (std::to_string(offsetof(SpeakParams, matteSource))).c_str());
     check(offsetof(SpeakParams, statusText) == 18 * 4, "statusText offset==72",
           (std::to_string(offsetof(SpeakParams, statusText))).c_str());
-    check(offsetof(SpeakParams, maskExternal) == 125 * 4, "maskExternal offset==500",
+    check(offsetof(SpeakParams, maskExternal) == 128 * 4, "maskExternal offset==512",
           (std::to_string(offsetof(SpeakParams, maskExternal))).c_str());
     // A few anchor offsets the GPU struct declarations must match.
     check(offsetof(SpeakProfile, printerLights) == 18 * 4, "printerLights offset==72");
     check(offsetof(SpeakProfile, prnDmin) == 22 * 4, "prnDmin offset==88");
     check(offsetof(SpeakProfile, dyeCouple) == 40 * 4, "dyeCouple offset==160");
-    check(offsetof(SpeakProfile, bloomAmount) == 68 * 4, "bloomAmount offset==272",
+    check(offsetof(SpeakProfile, grainRough) == 68 * 4, "grainRough offset==272",
+          (std::to_string(offsetof(SpeakProfile, grainRough))).c_str());
+    check(offsetof(SpeakProfile, grainSoft) == 69 * 4, "grainSoft offset==276",
+          (std::to_string(offsetof(SpeakProfile, grainSoft))).c_str());
+    check(offsetof(SpeakProfile, grainColor) == 70 * 4, "grainColor offset==280",
+          (std::to_string(offsetof(SpeakProfile, grainColor))).c_str());
+    check(offsetof(SpeakProfile, bloomAmount) == 71 * 4, "bloomAmount offset==284",
           (std::to_string(offsetof(SpeakProfile, bloomAmount))).c_str());
-    check(offsetof(SpeakProfile, vignAmount) == 71 * 4, "vignAmount offset==284",
+    check(offsetof(SpeakProfile, vignAmount) == 74 * 4, "vignAmount offset==296",
           (std::to_string(offsetof(SpeakProfile, vignAmount))).c_str());
-    check(offsetof(SpeakProfile, weaveAmount) == 73 * 4, "weaveAmount offset==292",
+    check(offsetof(SpeakProfile, weaveAmount) == 76 * 4, "weaveAmount offset==304",
           (std::to_string(offsetof(SpeakProfile, weaveAmount))).c_str());
-    check(offsetof(SpeakProfile, systemGamma) == 75 * 4, "systemGamma offset==300",
+    check(offsetof(SpeakProfile, systemGamma) == 78 * 4, "systemGamma offset==312",
           (std::to_string(offsetof(SpeakProfile, systemGamma))).c_str());
 }
 
@@ -121,8 +127,9 @@ static void gateIdentity()
     for (int i = 0; i < W * H * 4; ++i) maxAbs = std::fmax(maxAbs, std::fabs(dst[i] - src[i]));
     check(maxAbs == 0.0f, "enableTone 0 => bit-exact pass-through");
 
-    // v1.0 invariant: the NEW surfaces cannot break identity. Ship defaults
-    // have the status strip ON and a stock family selected — but with no stage
+    // v1.0 invariant: the NEW surfaces cannot break identity. Here the status
+    // strip is forced ON (the ship default is OFF since M0 — ON is the harder
+    // case) and a stock family is selected — but with no stage
     // active (and no composed text) the frame must still be bit-exact. This is
     // the audit's identity concern, made a gate that can fail: if the strip
     // ever drew at idle, or a stock preset leaked into the identity branch,
@@ -131,13 +138,13 @@ static void gateIdentity()
     pv.inputColorSpace = SPEAK_CS_DWG_INTERMEDIATE;
     pv.enableTone = 1; pv.strength = 0.0f;
     pv.enableGrain = 1; pv.profile.grainAmount = 0.0f;   // grain enabled, amount 0
-    pv.statusStrip = 1;                                   // strip ON (ship default)
+    pv.statusStrip = 1;                                   // strip ON (worst case; ships OFF)
     pv.matteSource = SPEAK_MATTE_OFF;
     pv.profile = stockProfile(SPEAK_STOCK_PUNCH);         // a non-neutral family selected
     speakFrame(src.data(), W, H, pv, dst.data());
     maxAbs = 0.0f;
     for (int i = 0; i < W * H * 4; ++i) maxAbs = std::fmax(maxAbs, std::fabs(dst[i] - src[i]));
-    check(maxAbs == 0.0f, "v1 defaults (strip on, stock selected, all stages off) => identity",
+    check(maxAbs == 0.0f, "strip forced on, stock selected, all stages off => identity",
           (std::string("maxAbs=") + std::to_string(maxAbs)).c_str());
 }
 
@@ -1155,35 +1162,139 @@ static void gateStockPresets()
            std::to_string(gP) + "<" + std::to_string(gC)).c_str());
 }
 
-// ------------------------------------------------------ G47 format presets
+// ------------------------------------------------------ G47 film gauges
+// The M1 reference condition for grain STRENGTH: a 1080p frame of uniform 18%
+// gray, Rec.709 Gamma 2.4 in, Neutral Film Tone at strength 1, working-space
+// out (so the output is Rec.709-encoded code values), grain only. Returns the
+// per-channel standard deviation of the output code values, averaged over
+// R/G/B. Width does not change the statistic, so the frame is narrow for speed.
+static double refGrainSd(float amount, float sizePct, float rough, float soft,
+                         int frame = 3, double* lumaSd = nullptr, float colour = 0.3f)
+{
+    const int W = 640, H = 1080;
+    const float cv = encodeFromLinear(SPEAK_CS_REC709_G24, 0.18f);
+    std::vector<float> src(static_cast<size_t>(W) * H * 4), dst(src.size());
+    for (size_t k = 0; k < src.size(); k += 4) { src[k] = src[k + 1] = src[k + 2] = cv; src[k + 3] = 1.0f; }
+    SpeakParams pr = {};
+    pr.inputColorSpace = SPEAK_CS_REC709_G24;
+    pr.outputMode = SPEAK_OUT_WORKING;
+    pr.enableTone = 1; pr.strength = 1.0f;
+    pr.enableGrain = 1; pr.frameIndex = frame;
+    pr.profile = stockProfile(SPEAK_STOCK_NEUTRAL);
+    pr.profile.grainAmount = amount;
+    pr.profile.grainSize = sizePct;
+    pr.profile.grainRough = rough;
+    pr.profile.grainSoft = soft;
+    pr.profile.grainColor = colour;
+    speakFrame(src.data(), W, H, pr, dst.data());
+    double sum = 0.0;
+    for (int c = 0; c < 3; ++c) {
+        double s = 0.0, s2 = 0.0; size_t n = 0;
+        for (size_t k = 0; k < dst.size(); k += 4) { s += dst[k + c]; s2 += double(dst[k + c]) * dst[k + c]; n++; }
+        const double m = s / n;
+        sum += std::sqrt(s2 / n - m * m);
+    }
+    if (lumaSd) {
+        double s = 0.0, s2 = 0.0; size_t n = 0;
+        for (size_t k = 0; k < dst.size(); k += 4) {
+            const double y = 0.2126 * dst[k] + 0.7152 * dst[k + 1] + 0.0722 * dst[k + 2];
+            s += y; s2 += y * y; n++;
+        }
+        const double m = s / n;
+        *lumaSd = std::sqrt(s2 / n - m * m);
+    }
+    return sum / 3.0;
+}
+
+static void gateGrainReference()
+{
+    printf("G49 grain reference strength: 35mm at Grain 1.0 reads at the modelled level\n");
+    // MODELLED target (not a measurement of any stock): at the reference
+    // condition the Super 35 gauge at Grain 1.0 (Colour at its 0.3 default)
+    // moves Rec.709 code values by an RMS of 0.012 (~3 of 255), per channel. The pitch is the gauge's
+    // effective clump size, ~1.6 px at 1080p — at or above the pixel grid, so
+    // the bandpass is not truncated by the 1 px floor.
+    float gs, hr, ga, gr;
+    formatDefaults(SPEAK_FMT_S35, gs, hr, ga, gr);
+    check(neutralProfile().grainColor == 0.3f, "G49c the engine default Colour is 0.3 (the measured condition)");
+    SpeakParams pp = {}; pp.profile.grainSize = gs;
+    const float px = grainSizePx(1080, pp);
+    printf("    Super 35: size %.4f%%H = %.3f px at 1080p, amount %.3f\n", gs, px, ga);
+    check(px > 1.5f && px < 1.7f, "G49a 35mm grain pitch is ~1.6 px at 1080p (above the 1 px floor)",
+          std::to_string(px).c_str());
+    double luma = 0.0;
+    const double sd = refGrainSd(ga, gs, gr, 0.0f, 3, &luma);
+    printf("    output code-value sd: per-channel mean %.5f, luma %.5f (target 0.012 +-15%%)\n", sd, luma);
+    check(std::fabs(sd / 0.012 - 1.0) < 0.15, "G49b Super 35, Grain 1.0: output sd == 0.012 +-15%",
+          std::to_string(sd).c_str());
+}
+
 static void gateFormatPresets()
 {
-    printf("G47 format presets: one physical size, three frames\n");
-    // size% x frameHeight must be CONSTANT across formats, both columns —
-    // that constancy IS the physics claim (a table typo breaks it).
-    float g35, h35, g2p, h2p, g16, h16;
-    formatDefaults(SPEAK_FMT_S35, g35, h35);
-    formatDefaults(SPEAK_FMT_2PERF, g2p, h2p);
-    formatDefaults(SPEAK_FMT_S16, g16, h16);
-    const float gp35 = g35 * formatHeightMm(SPEAK_FMT_S35);
-    const float gp2p = g2p * formatHeightMm(SPEAK_FMT_2PERF);
-    const float gp16 = g16 * formatHeightMm(SPEAK_FMT_S16);
-    const float hp35 = h35 * formatHeightMm(SPEAK_FMT_S35);
-    const float hp2p = h2p * formatHeightMm(SPEAK_FMT_2PERF);
-    const float hp16 = h16 * formatHeightMm(SPEAK_FMT_S16);
-    printf("    grain %%H: S35 %.3f  2perf %.3f  S16 %.3f   hal %%H: %.2f %.2f %.2f\n",
-           g35, g2p, g16, h35, h2p, h16);
-    check(std::fabs(gp2p / gp35 - 1.0f) < 1e-3f && std::fabs(gp16 / gp35 - 1.0f) < 1e-3f,
-          "G47a grain: same physical size on every format");
-    check(std::fabs(hp2p / hp35 - 1.0f) < 1e-3f && std::fabs(hp16 / hp35 - 1.0f) < 1e-3f,
-          "G47b halation: same physical ring on every format");
-    // The values stay inside the sliders' UI ranges (an applier that writes
-    // out-of-range values gets silently clamped into a lie).
-    check(g35 >= 0.05f && g16 <= 0.60f, "G47c grain sizes inside the slider range",
-          (std::to_string(g35) + ".." + std::to_string(g16)).c_str());
-    check(h35 >= 0.05f && h16 <= 8.0f, "G47d halation radii inside the slider range");
-    // S16 carries visibly coarser grain than S35 — the direction users feel.
-    check(g16 / g35 > 2.0f, "G47e S16 grain reads ~2.5x coarser than S35 (geometry)");
+    printf("G47 film gauge presets: modelled size/amount/roughness, physical halation\n");
+    // Halation radius is a PHYSICAL ring, so size% x frameHeight stays
+    // CONSTANT across gauges (a table typo breaks it). The grain columns are
+    // MODELLED: amount G = (18.66 / h)^0.8, size% = 0.148 * G (the same
+    // softened exponent — physical 1/h scaling only grew soft blobs on big
+    // magnifications), roughness = min(0.8, 0.3 * (G - 1)), 0 for G <= 1.
+    const int fmts[6] = { SPEAK_FMT_S8, SPEAK_FMT_16MM, SPEAK_FMT_S16,
+                          SPEAK_FMT_2PERF, SPEAK_FMT_S35, SPEAK_FMT_65MM };
+    const char* names[6] = { "Super 8", "16mm", "Super 16", "35mm 2-perf", "Super 35", "65mm" };
+    const float heights[6] = { 4.01f, 7.49f, 7.41f, 9.35f, 18.66f, 23.01f };
+    float gs[6], hr[6], ga[6], gr[6];
+    bool hOK = true, gOK = true, hConst = true, aOK = true, rOK = true, rangeOK = true;
+    for (int i = 0; i < 6; ++i) formatDefaults(fmts[i], gs[i], hr[i], ga[i], gr[i]);
+    for (int i = 0; i < 6; ++i) {
+        const float h = formatHeightMm(fmts[i]);
+        if (std::fabs(h - heights[i]) > 1e-4f) hOK = false;
+        const float G = std::pow(18.66f / heights[i], 0.8f);
+        if (std::fabs(ga[i] - G) > 1e-4f) aOK = false;
+        if (std::fabs(gs[i] - 0.148f * G) > 1e-4f) gOK = false;
+        const float wantR = G <= 1.0f ? 0.0f : std::fmin(0.8f, 0.3f * (G - 1.0f));
+        if (std::fabs(gr[i] - wantR) > 1e-4f) rOK = false;
+        if (std::fabs(hr[i] * h / (hr[4] * heights[4]) - 1.0f) > 1e-3f) hConst = false;
+        // The values stay inside the sliders' UI ranges (an applier that writes
+        // out-of-range values gets silently clamped into a lie).
+        if (gs[i] < 0.05f || gs[i] > 1.5f || hr[i] < 0.05f || hr[i] > 8.0f ||
+            ga[i] < 0.0f || ga[i] > 4.0f || gr[i] < 0.0f || gr[i] > 1.0f) rangeOK = false;
+        printf("    %-12s h=%5.2f mm  amount %.3f  grain %.3f%%H (%.2f px@1080)  rough %.3f  hal %.2f%%H\n",
+               names[i], h, ga[i], gs[i], gs[i] * 10.8f, gr[i], hr[i]);
+    }
+    check(hOK, "G47a aperture heights match the stated table");
+    check(gOK, "G47b grain size == 0.148 x (18.66 / h)^0.8 on every gauge");
+    check(hConst, "G47c halation: same physical ring on every gauge");
+    check(aOK, "G47d grain amount == (18.66 / h)^0.8 on every gauge");
+    check(rOK, "G47e roughness == min(0.8, 0.3 x (G - 1)), 0 at G <= 1");
+    check(rangeOK, "G47f every written value is inside its slider range");
+    check(std::fabs(ga[4] - 1.0f) < 1e-6f && std::fabs(gs[4] - 0.148f) < 1e-6f && gr[4] == 0.0f && gr[5] == 0.0f,
+          "G47g Super 35 is the reference (1.0, 0.148%, rough 0); 65mm rough 0");
+    check(std::fabs(ga[0] - 3.42f) < 0.02f && std::fabs(ga[1] - 2.08f) < 0.02f &&
+          std::fabs(ga[5] - 0.85f) < 0.02f && std::fabs(gs[0] - 0.506f) < 0.005f &&
+          std::fabs(gr[0] - 0.73f) < 0.01f && std::fabs(gr[1] - 0.32f) < 0.01f,
+          "G47h spot values: Super 8 3.4 / 0.506% / rough 0.73, 16mm 2.1 / rough 0.32, 65mm 0.85");
+    bool mono = true;   // smaller frame => bigger grain, more roughness (S16 < 16mm < S8 by height)
+    const int byH[6] = { 0, 2, 1, 3, 4, 5 };   // ascending height
+    for (int k = 0; k + 1 < 6; ++k)
+        if (!(gs[byH[k]] > gs[byH[k + 1]] && ga[byH[k]] > ga[byH[k + 1]] && gr[byH[k]] >= gr[byH[k + 1]]))
+            mono = false;
+    check(mono, "G47i size, amount and roughness fall monotonically with frame height");
+    float lgs, lhr, lga, lgr;
+    formatDefaults(SPEAK_FMT_LEAVE, lgs, lhr, lga, lgr);
+    check(formatHeightMm(SPEAK_FMT_LEAVE) == 0.0f && lgs == 0.0f && lhr == 0.0f && lga == 0.0f && lgr == 0.0f,
+          "G47j (leave as set) has no frame height and writes nothing meaningful");
+
+    // The visible claim: at the reference condition (preset values incl.
+    // roughness, Colour 0.3) the output grain gets louder as the gauge gets
+    // smaller. Super 8 > 16mm > Super 35 > 65mm.
+    const int order[4] = { 0, 1, 4, 5 };
+    double sd[4];
+    for (int k = 0; k < 4; ++k) {
+        const int i = order[k];
+        sd[k] = refGrainSd(ga[i], gs[i], gr[i], 0.0f);
+        printf("    %-12s output sd %.5f\n", names[i], sd[k]);
+    }
+    check(sd[0] > sd[1] && sd[1] > sd[2] && sd[2] > sd[3],
+          "G47k output grain RMS is monotone: Super 8 > 16mm > Super 35 > 65mm");
 }
 
 // ------------------------------------------------------ G32 setup guide view
@@ -1226,6 +1337,7 @@ static void gateGrainStructure()
     const int W = 192, H = 192;
     std::vector<float> src = flatFrame(W, H, 0.18f, 1.0f), dst(src.size());
     SpeakParams pr = grainParams(1.0f, 0.10f);
+    pr.profile.grainColor = 1.0f;   // full colour: the layers fully independent (G51 covers < 1)
     speakFrame(src.data(), W, H, pr, dst.data());
     // R and G grain must be uncorrelated (separate emulsion layers).
     double sr = 0, sg = 0, srg = 0, vr = 0, vg = 0; size_t n = 0;
@@ -1236,7 +1348,7 @@ static void gateGrainStructure()
     const double corrRG = (srg / n - (sr / n) * (sg / n)) /
                           (std::sqrt(vr / n - (sr / n) * (sr / n)) * std::sqrt(vg / n - (sg / n) * (sg / n)) + 1e-30);
     printf("    corr(R grain, G grain) = %.4f\n", corrRG);
-    check(std::fabs(corrRG) < 0.05, "G24a RGB dye layers are decorrelated",
+    check(std::fabs(corrRG) < 0.05, "G24a RGB dye layers are decorrelated (Colour 1)",
           (std::string("corr=") + std::to_string(corrRG)).c_str());
 
     // Size: at a coarse pitch (2% of H ~ 3.8px) neighbouring pixels must be
@@ -1277,6 +1389,204 @@ static void gateGrainStructure()
           (std::string("corr=") + std::to_string(fine.first)).c_str());
     check(std::fabs(coarse.second) < 2e-3, "G24d the grain field has ~zero DC (the bandpass claim)",
           (std::string("mean=") + std::to_string(coarse.second)).c_str());
+}
+
+// ------------------------------------------------- G50 grain shape (M1)
+// Roughness mixes per-pixel noise into the bandpass (spectrum moves UP),
+// Softness mixes the band one octave lower (spectrum moves DOWN). Both are
+// equal-power mixes of unit-variance fields, so the RMS holds while the
+// spectrum moves. At 0/0 the field is the pre-M1 bandpass, bit for bit.
+static void grainLag1(const std::vector<float>& src, const std::vector<float>& dst,
+                      int W, int H, double& lag1, double& rmsD)
+{
+    double s = 0, s2 = 0, sl = 0; size_t m = 0;
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x + 1 < W; ++x) {
+            const size_t i = (static_cast<size_t>(y) * W + x) * 4;
+            const double a = density10(dst[i]) - density10(src[i]);
+            const double b = density10(dst[i + 4]) - density10(src[i + 4]);
+            s += a; s2 += a * a; sl += a * b; m++;
+        }
+    const double mean = s / m;
+    lag1 = (sl / m - mean * mean) / (s2 / m - mean * mean + 1e-30);
+    rmsD = std::sqrt(s2 / m);
+}
+
+static void gateGrainShape()
+{
+    printf("G50 grain shape: Roughness / Softness move the spectrum, not the RMS\n");
+    const int W = 256, H = 256;
+    // (a) 0/0 is the pre-M1 grain BIT FOR BIT: recompute the old formula
+    // (D + a*sqrt(Dc)*grainBand) here on a gradient and compare exactly.
+    std::vector<float> src(static_cast<size_t>(W) * H * 4), dst(src.size());
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            const size_t i = (static_cast<size_t>(y) * W + x) * 4;
+            src[i] = 0.01f + 0.9f * x / (W - 1); src[i + 1] = 0.02f + 0.7f * y / (H - 1);
+            src[i + 2] = 0.18f; src[i + 3] = 1.0f;
+        }
+    SpeakParams p0 = grainParams(1.3f, 0.30f);
+    p0.profile.grainRough = 0.0f; p0.profile.grainSoft = 0.0f;
+    p0.profile.grainColor = 1.0f;   // per-channel fields only (G51a pins c=1)
+    speakFrame(src.data(), W, H, p0, dst.data());
+    const float sz = grainSizePx(H, p0);
+    const float a = p0.profile.grainAmount * kGrainScale;
+    bool exact = true;
+    for (int y = 0; y < H && exact; ++y)
+        for (int x = 0; x < W; ++x) {
+            const size_t i = (static_cast<size_t>(y) * W + x) * 4;
+            for (int c = 0; c < 3; ++c) {
+                const float D = density10(src[i + c]);
+                const float Dc = D < 0.0f ? 0.0f : (D > kGrainDCap ? kGrainDCap : D);
+                const float n = grainBand(static_cast<float>(x), static_cast<float>(y), sz,
+                                          static_cast<uint32_t>(p0.frameIndex), static_cast<uint32_t>(c));
+                const float want = pow10f(-(D + a * std::sqrt(Dc) * n));
+                if (dst[i + c] != want) { exact = false; break; }
+            }
+        }
+    check(exact, "G50a Roughness 0 + Softness 0 (Colour 1) == the pre-M1 bandpass grain, bit for bit");
+
+    // (b)(c)(d) spectrum moves, RMS holds. Flat 18% gray at the 35mm
+    // reference pitch (~1.6 px — 0.625% of 256), where lag-1 correlation is
+    // neither saturated nor zero, so it can move both ways.
+    std::vector<float> flat = flatFrame(W, H, 0.18f, 1.0f), out(flat.size());
+    auto run = [&](float r, float sft, double& lag1, double& rms) {
+        SpeakParams pr = grainParams(1.0f, 0.625f);
+        pr.profile.grainRough = r; pr.profile.grainSoft = sft;
+        speakFrame(flat.data(), W, H, pr, out.data());
+        grainLag1(flat, out, W, H, lag1, rms);
+    };
+    double l0, r0, lr, rr, ls, rs, lb, rb, lh, rh;
+    run(0.0f, 0.0f, l0, r0);
+    run(1.0f, 0.0f, lr, rr);
+    run(0.0f, 1.0f, ls, rs);
+    run(1.0f, 1.0f, lb, rb);
+    run(0.5f, 0.5f, lh, rh);
+    printf("    lag-1 corr / rmsD:  base %.3f / %.5f   rough1 %.3f / %.5f   soft1 %.3f / %.5f\n"
+           "                        both1 %.3f / %.5f   half %.3f / %.5f\n",
+           l0, r0, lr, rr, ls, rs, lb, rb, lh, rh);
+    check(lr < l0 - 0.15, "G50b Roughness 1 moves the spectrum UP (neighbours decorrelate)",
+          (std::to_string(l0) + " -> " + std::to_string(lr)).c_str());
+    check(ls > l0 + 0.05, "G50c Softness 1 moves the spectrum DOWN (neighbours correlate)",
+          (std::to_string(l0) + " -> " + std::to_string(ls)).c_str());
+    const double worst = std::fmax(std::fmax(std::fabs(rr / r0 - 1.0), std::fabs(rs / r0 - 1.0)),
+                                   std::fmax(std::fabs(rb / r0 - 1.0), std::fabs(rh / r0 - 1.0)));
+    check(worst < 0.10, "G50d RMS holds within +-10% at every Roughness/Softness setting",
+          std::to_string(worst).c_str());
+
+    // (e)(f) the shaped grain keeps the module's other claims: dye layers
+    // independent, frames independent.
+    SpeakParams pb = grainParams(1.0f, 0.625f);
+    pb.profile.grainRough = 1.0f; pb.profile.grainSoft = 1.0f; pb.profile.grainColor = 1.0f;
+    speakFrame(flat.data(), W, H, pb, out.data());
+    double sr = 0, sg = 0, srg = 0, vr = 0, vg = 0; size_t n = 0;
+    for (size_t k = 0; k < flat.size(); k += 4) {
+        const double x = out[k] - flat[k], y = out[k + 1] - flat[k + 1];
+        sr += x; sg += y; srg += x * y; vr += x * x; vg += y * y; n++;
+    }
+    const double cRG = (srg / n - (sr / n) * (sg / n)) /
+                       (std::sqrt(vr / n - (sr / n) * (sr / n)) * std::sqrt(vg / n - (sg / n) * (sg / n)) + 1e-30);
+    check(std::fabs(cRG) < 0.05, "G50e shaped grain at Colour 1: RGB dye layers stay decorrelated",
+          std::to_string(cRG).c_str());
+    std::vector<float> out2(flat.size());
+    pb.frameIndex = 8;
+    speakFrame(flat.data(), W, H, pb, out2.data());
+    double s0 = 0, s1 = 0, s01 = 0, v0 = 0, v1 = 0; n = 0;
+    for (size_t k = 0; k < flat.size(); k += 4) {
+        const double x = out[k] - flat[k], y = out2[k] - flat[k];
+        s0 += x; s1 += y; s01 += x * y; v0 += x * x; v1 += y * y; n++;
+    }
+    const double cT = (s01 / n - (s0 / n) * (s1 / n)) /
+                      (std::sqrt(v0 / n - (s0 / n) * (s0 / n)) * std::sqrt(v1 / n - (s1 / n) * (s1 / n)) + 1e-30);
+    check(std::fabs(cT) < 0.05, "G50f shaped grain: consecutive frames stay uncorrelated",
+          std::to_string(cT).c_str());
+}
+
+// ------------------------------------------------- G51 grain colour (M1)
+// Colour c mixes a SHARED (mono) field into every dye layer, equal-power:
+// n = sqrt(1-c) n_mono + sqrt(c) n_channel. Per-channel variance is
+// unchanged, the inter-channel correlation is 1-c, and c = 1 is the
+// per-channel grain bit for bit.
+static double corrOf(const std::vector<float>& src, const std::vector<float>& a, int ca,
+                     const std::vector<float>& b, int cb)
+{
+    double sa = 0, sb = 0, sab = 0, va = 0, vb = 0; size_t n = 0;
+    for (size_t k = 0; k < src.size(); k += 4) {
+        const double x = density10(a[k + ca]) - density10(src[k + ca]);
+        const double y = density10(b[k + cb]) - density10(src[k + cb]);
+        sa += x; sb += y; sab += x * y; va += x * x; vb += y * y; n++;
+    }
+    return (sab / n - (sa / n) * (sb / n)) /
+           (std::sqrt(va / n - (sa / n) * (sa / n)) * std::sqrt(vb / n - (sb / n) * (sb / n)) + 1e-30);
+}
+
+static void gateGrainColour()
+{
+    printf("G51 grain colour: mono <-> independent dye layers, variance held\n");
+    const int W = 256, H = 256;
+    // (a) Colour 1 == the per-channel field, bit for bit (shaped grain too).
+    std::vector<float> src(static_cast<size_t>(W) * H * 4), dst(src.size());
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            const size_t i = (static_cast<size_t>(y) * W + x) * 4;
+            src[i] = 0.01f + 0.9f * x / (W - 1); src[i + 1] = 0.02f + 0.7f * y / (H - 1);
+            src[i + 2] = 0.18f; src[i + 3] = 1.0f;
+        }
+    SpeakParams p1 = grainParams(1.3f, 0.30f);
+    p1.profile.grainRough = 0.4f; p1.profile.grainSoft = 0.3f; p1.profile.grainColor = 1.0f;
+    speakFrame(src.data(), W, H, p1, dst.data());
+    const float sz = grainSizePx(H, p1);
+    const float a = p1.profile.grainAmount * kGrainScale;
+    bool exact = true;
+    for (int y = 0; y < H && exact; ++y)
+        for (int x = 0; x < W; ++x) {
+            const size_t i = (static_cast<size_t>(y) * W + x) * 4;
+            for (int c = 0; c < 3; ++c) {
+                const float D = density10(src[i + c]);
+                const float Dc = D < 0.0f ? 0.0f : (D > kGrainDCap ? kGrainDCap : D);
+                const float n = grainField(static_cast<float>(x), static_cast<float>(y), sz,
+                                           static_cast<uint32_t>(p1.frameIndex), static_cast<uint32_t>(c),
+                                           0.4f, 0.3f);
+                if (dst[i + c] != pow10f(-(D + a * std::sqrt(Dc) * n))) { exact = false; break; }
+            }
+        }
+    check(exact, "G51a Colour 1 == the per-channel grain, bit for bit");
+
+    // (b) inter-channel correlation == 1 - c.
+    std::vector<float> flat = flatFrame(W, H, 0.18f, 1.0f), out(flat.size());
+    const float cs[3] = { 0.0f, 0.3f, 1.0f };
+    double crg[3], cgb[3];
+    for (int k = 0; k < 3; ++k) {
+        SpeakParams pr = grainParams(1.0f, 0.625f);
+        pr.profile.grainColor = cs[k];
+        speakFrame(flat.data(), W, H, pr, out.data());
+        crg[k] = corrOf(flat, out, 0, out, 1);
+        cgb[k] = corrOf(flat, out, 1, out, 2);
+        printf("    colour %.1f: corr(R,G) %.4f  corr(G,B) %.4f  (want %.1f)\n", cs[k], crg[k], cgb[k], 1.0 - cs[k]);
+    }
+    check(crg[0] > 0.99 && cgb[0] > 0.99, "G51b Colour 0: one shared field (monochrome grain)");
+    check(std::fabs(crg[1] - 0.7) < 0.05 && std::fabs(cgb[1] - 0.7) < 0.05, "G51c Colour 0.3: channel correlation ~0.7");
+    check(std::fabs(crg[2]) < 0.05 && std::fabs(cgb[2]) < 0.05, "G51d Colour 1: channels independent");
+
+    // (e) per-channel sd does not depend on c; luma sd rises as c falls.
+    double l0, l3, l1;
+    const double s0 = refGrainSd(1.0f, 0.148f, 0.0f, 0.0f, 3, &l0, 0.0f);
+    const double s3 = refGrainSd(1.0f, 0.148f, 0.0f, 0.0f, 3, &l3, 0.3f);
+    const double s1 = refGrainSd(1.0f, 0.148f, 0.0f, 0.0f, 3, &l1, 1.0f);
+    printf("    reference sd per channel / luma:  c0 %.5f / %.5f   c0.3 %.5f / %.5f   c1 %.5f / %.5f\n",
+           s0, l0, s3, l3, s1, l1);
+    const double spread = (std::fmax(s0, std::fmax(s3, s1)) - std::fmin(s0, std::fmin(s3, s1))) / s3;
+    check(spread < 0.03, "G51e per-channel sd is independent of Colour (within 3%)", std::to_string(spread).c_str());
+    check(l0 > l3 * 1.05 && l3 > l1 * 1.05, "G51f luma sd rises as Colour falls (channels move together)");
+
+    // (g) the shared field still boils.
+    SpeakParams pt = grainParams(1.0f, 0.625f);
+    pt.profile.grainColor = 0.0f;
+    std::vector<float> o1(flat.size()), o2(flat.size());
+    pt.frameIndex = 40; speakFrame(flat.data(), W, H, pt, o1.data());
+    pt.frameIndex = 41; speakFrame(flat.data(), W, H, pt, o2.data());
+    const double ct = corrOf(flat, o1, 0, o2, 0);
+    check(std::fabs(ct) < 0.05, "G51g Colour 0: consecutive frames stay uncorrelated", std::to_string(ct).c_str());
 }
 
 // =========================================================================
@@ -2079,7 +2389,10 @@ int main()
     gateSetupGuide();
     gateStockPresets();
     gateFormatPresets();
+    gateGrainReference();
     gateGrainStructure();
+    gateGrainShape();
+    gateGrainColour();
     gateBloomIdentity();
     gateBloomEnergy();
     gateBloomBorrow();
