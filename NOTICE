@@ -1,0 +1,47 @@
+KeeKee Resolver Film Look
+Copyright (c) 2026 KeeKee
+
+This product is licensed under the MIT License (see LICENSE). It includes
+software developed by third parties, listed below with their licenses.
+
+--------------------------------------------------------------------------------
+Speak
+--------------------------------------------------------------------------------
+
+This product is a fork of Speak v1.0.0.
+
+  Source:    https://github.com/amateurmenace/Speak
+  License:   MIT
+  Copyright: Copyright (c) 2026 OpenNR contributors
+
+The plugin engine (plugin/speak_core.h, plugin/SpeakParams.h, the Metal and
+OpenCL kernels, the plugin wrapper), the tests under test/, the installer
+scripts and the build scripts come from Speak and keep their original file
+names. The original Speak documentation is kept under docs/speak/.
+
+Modifications in this fork include: a new plugin identifier, label, group and
+bundle name; removal of the CUDA render path; and changed defaults.
+
+--------------------------------------------------------------------------------
+OpenFX API headers and C++ Support Library
+--------------------------------------------------------------------------------
+
+The ofx/ directory vendors the OpenFX API headers (ofx/include) and the OFX
+C++ Support Library (ofx/Support), unchanged as received from Speak.
+
+  ofx/include:  Copyright OpenFX and contributors to the OpenFX project.
+                SPDX-License-Identifier: BSD-3-Clause
+                (ofxGPURender.h: Copyright (c) 2023, The Open Effects
+                Association Ltd., BSD-style license in the file header.
+                ofxImageEffectExt.h and ofxParamExt.h carry no license
+                header and are kept as received from Speak.)
+  ofx/Support:  Copyright (c) 2004-2007, The Open Effects Association Ltd.
+                BSD-style license, see ofx/Support/LICENSE.
+
+--------------------------------------------------------------------------------
+Trademarks
+--------------------------------------------------------------------------------
+
+This project is not affiliated with, endorsed by, or sponsored by any film
+manufacturer, or by Blackmagic Design. DaVinci Resolve is a trademark of
+Blackmagic Design Pty. Ltd.

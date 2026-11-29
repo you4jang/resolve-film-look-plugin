@@ -1,0 +1,107 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+jobs:
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      # The control arms are the project's core discipline; they run on every
+      # push, alongside the CPU gates and BOTH GPU parity suites.
+      - name: Run algorithm tests
+        run: |
+          cd test
+          c++ -O2 -std=c++14 -I../plugin test_speak.cpp -o test_speak
+          ./test_speak
+          c++ -O2 -std=c++14 -I../plugin test_speak_macbeth.cpp -o test_speak_macbeth
+          ./test_speak_macbeth
+          c++ -O2 -std=c++14 -I../plugin test_speak_split.cpp -o test_speak_split
+          ./test_speak_split
+          c++ -O2 -std=c++14 -I../plugin proto_halation.cpp -o proto_halation
+          ./proto_halation
+          c++ -O2 -std=c++14 -I../plugin test_speak_metal.mm ../plugin/SpeakMetalKernel.mm \
+              -framework Metal -framework Foundation -o test_speak_metal
+          ./test_speak_metal
+          c++ -O2 -std=c++14 -I../plugin test_speak_opencl.cpp ../plugin/SpeakOpenCLKernel.cpp \
+              -framework OpenCL -o test_speak_opencl
+          ./test_speak_opencl
+          # dev render tool: compile-only (it writes PPMs for eyeballing)
+          c++ -O2 -std=c++14 -I../plugin render_speak.cpp -o render_speak
+
+      # Resolve compiles the kernel sources at plugin load, so a syntax error
+      # would otherwise surface only on a user's machine.
+      - name: Kernel sources compile offline
+        run: |
+          cd test
+          awk '/^static const char\* kSpeakKernelSource = R"MSL\(/{flag=1;next} /^\)MSL";/{flag=0} flag' \
+              ../plugin/SpeakMetalKernel.mm > /tmp/speak.metal
+          xcrun -sdk macosx metal -c /tmp/speak.metal -o /tmp/speak.air
+          c++ -O2 -std=c++14 compile_opencl.cpp -framework OpenCL -o compile_opencl
+          awk '/R"CLC\(/{flag=1;next} /^\)CLC";/{flag=0} flag' \
+              ../plugin/SpeakOpenCLKernel.cpp > /tmp/speak.cl
+          ./compile_opencl /tmp/speak.cl
+
+      - name: Build plugin (universal)
+        run: make -C plugin
+
+      # A describe-time crash is INVISIBLE in Resolve — the plugin silently
+      # never appears — so this runs against the real built .ofx.
+      - name: Describe smoke test
+        run: |
+          cd test
+          c++ -O2 -std=c++14 -I../ofx/include test_describe.cpp -o test_describe
+          ./test_describe ../plugin/KeeKeeResolverFilmLook.ofx.bundle/Contents/MacOS/KeeKeeResolverFilmLook.ofx
+
+      # The runner has no signing identity and no notary profile, and the
+      # release path is now fatal without them (fail-open guards are how
+      # 0.2.0 shipped Gatekeeper-rejected). CI_UNSIGNED_DEV_BUILD=1 is the
+      # explicit dev branch: ad-hoc signed, no pkg, "-ci-unsigned" in the
+      # artifact name. Real releases are built and notarized locally.
+      - name: Package (unsigned dev zip)
+        run: CI_UNSIGNED_DEV_BUILD=1 ./build_release.sh
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: KeeKeeResolverFilmLook-macOS-ci-unsigned
+          path: release/*.zip
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install OpenCL (vcpkg)
+        run: vcpkg install opencl:x64-windows
+
+      - name: Configure
+        run: cmake -B build -A x64 -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
+
+      - name: Build
+        run: cmake --build build --config Release
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path build_release.sh -Pattern 'VERSION="([0-9.]+)"').Matches[0].Groups[1].Value
+          $stage = "stage/KeeKeeResolverFilmLook.ofx.bundle/Contents/Win64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item build/Release/KeeKeeResolverFilmLook.ofx $stage/
+          Copy-Item plugin/Info.plist stage/KeeKeeResolverFilmLook.ofx.bundle/Contents/
+          Copy-Item "installer/Install KeeKee Resolver Film Look (Windows).bat" stage/
+          Copy-Item installer/INSTALL-WINDOWS.txt stage/
+          Copy-Item LICENSE stage/
+          Copy-Item NOTICE stage/
+          Compress-Archive -Path stage/* -DestinationPath "KeeKeeResolverFilmLook-$v-Windows.zip"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: KeeKeeResolverFilmLook-Windows
+          path: KeeKeeResolverFilmLook-*-Windows.zip
