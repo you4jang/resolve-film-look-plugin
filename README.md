@@ -6,7 +6,7 @@ Resolve에 보이는 플러그인 이름은 **KeeKee Resolver Film Look**입니�
 
 ## 현재 상태
 
-M2 단계입니다. [Speak](https://github.com/amateurmenace/Speak) v1.0.0을 가져와 이름·식별자를 바꾸고 CUDA 경로를 지운 M0, 그레인을 개선한 M1에 이어 스톡 LUT 모드를 추가했습니다. 할레이션·블룸·gate weave는 Speak와 같습니다.
+M3 단계입니다. [Speak](https://github.com/amateurmenace/Speak) v1.0.0을 가져와 이름·식별자를 바꾸고 CUDA 경로를 지운 M0, 그레인을 개선한 M1, 스톡 LUT 모드를 추가한 M2에 이어 노광(Exposure)·하이라이트 복원(Highlight Rebuild)·소프트닝·색수차·flicker를 추가했습니다. 할레이션·블룸·gate weave는 Speak와 같습니다.
 
 - 기본 입력 색공간: Rec.709 (Gamma 2.4)
 - Status Strip: 기본으로 꺼져 있습니다
@@ -44,7 +44,23 @@ M2 단계입니다. [Speak](https://github.com/amateurmenace/Speak) v1.0.0을 �
 
 > Kodak, Fujifilm, Ilford와 관계없는 참고용 에뮬레이션입니다. 스톡 데이터는 제조사가 공개한 technical data를 디지타이즈한 근사값이며, 제조사가 제공하거나 보증한 것이 아닙니다. 스톡 이름은 어떤 자료를 바탕으로 계산했는지 설명하는 용도로만 씁니다.
 
-소프트닝·색수차·flicker, Look 프리셋은 아직 없으며 이후 단계에서 추가할 예정입니다. 전체 계획은 [docs/DESIGN.md](docs/DESIGN.md)를 참고해 주세요.
+### 노광·소프트닝·색수차·flicker (M3)
+
+새 파라미터 6개는 모두 기본값에서 효과가 없고(M2와 비트 단위로 같은 출력), 다른 단계처럼 Strength를 따릅니다(Strength 0이면 원본 그대로입니다).
+
+- **Exposure (stops, -4~+4, 1 · Color 그룹):** 입력을 linear로 푼 직후의 장면 빛에 2^Exposure를 곱합니다. 비네팅·할레이션·스톡 LUT·파라메트릭 톤과 스코프가 모두 이 값을 보므로, +1 stop은 입력 빛을 두 배로 한 결과와 같습니다.
+- **Highlight Rebuild (stops, 0~5, 1 · Color 그룹):** Rec.709 같은 화면용 소스는 흰색이 18% 회색보다 약 2.5 stop밖에 밝지 않아, 스톡을 걸면 흰색이 밝은 회색으로 찍혀 화면이 어둡고 탁해집니다. 이 값을 올리면 화면 흰색(1.0)을 2^값만큼 밝은 장면 하이라이트로 넓힌 뒤 필름에 넣습니다.
+  - 기준값 d = √(min(R,G,B) × Y)(Y는 작업 색역의 휘도, 음수는 0)로 이득 g(d)를 정해 세 채널에 같이 곱합니다. g는 d ≤ 0.18에서 1, 0.18~1에서 1 + (P − 1)·((d − 0.18)/0.82)², 1 위에서는 1에서의 기울기로 이어지는 직선입니다(P = 2^값). 중립색에서는 d가 값 그대로라 18% 회색 이하는 바뀌지 않고 흰색은 P가 되며, 단조·C1 연속입니다. 색상·채도 비율은 유지됩니다.
+  - 채도가 높은 색은 가장 작은 채널이 작아 거의 넓혀지지 않습니다. 순색(빨강·파랑·노랑 등)은 이득이 정확히 1이고, 파스텔은 같은 밝기의 중립색보다 적게 넓혀지므로 채도 높은 하이라이트가 하얗게 뜨지 않습니다.
+  - Rec.709 흰색 패치를 Kodak Vision3 500T에 통과시킨 출력 코드값(G)은 Highlight Rebuild 0 / 2.5 / 4에서 0.792 / 0.963 / 0.976이고, 18% 회색은 세 경우 모두 0.408, 순색 빨강(1, 0, 0)은 세 경우 모두 RGB 0.710 / 0.250 / 0.394입니다.
+  - 원본에 없는 하이라이트 범위를 추정해 만드는 처리입니다. 잘린 정보를 되살리는 것이 아니므로 클립마다 결과가 다를 수 있습니다.
+- **Softening (0~1, 5 · Light 그룹):** AI 영상처럼 지나치게 선명한 소스를 약하게 흐리는 디퓨전입니다. 그레인을 더하기 전의 화면을 작은 블러(1080p에서 sigma 약 1.2px, 프레임 높이에 비례)와 섞습니다(1에서 섞는 비율 0.6, 모델 값). 평균 밝기와 평탄한 영역은 그대로이고, 1080p에서 1px 선·2px 격자의 대비는 약 76%, 8px 주기는 약 87%가 남습니다. 그레인은 소프트닝 뒤에 더하므로 흐려지지 않습니다.
+- **Chromatic Aberration (0~1, 5 · Light 그룹):** 화면 중심을 기준으로 R은 바깥쪽, B는 안쪽으로 방사형으로 늘리고 G는 그대로 둡니다. 1에서 모서리가 프레임 높이의 0.3%(1080p에서 약 3.2px)씩 어긋납니다. gate weave와 같은 마지막 리샘플링 단계에서 처리하므로 가장자리에서는 그레인도 함께 어긋납니다. Result 보기에서만 적용됩니다.
+- **Flicker (stops, 0~0.5) / Flicker Speed (0.25~4, 5 · Light 그룹):** 프레임 번호로 정해지는 부드러운 노이즈(2·4·8프레임 주기)로 화면 전체의 노광을 ±Flicker stop 안에서 흔듭니다. 같은 프레임은 항상 같은 값이며, 장기 평균은 0 stop입니다. 노광 단계에 들어가므로 스톡이나 톤 곡선을 거칩니다.
+- Softening, Chromatic Aberration, Flicker는 Enable Light를 켜야 동작합니다. Exposure와 Highlight Rebuild는 다른 단계를 켜지 않아도 동작합니다.
+- Metal, 1080p에서 스톡 + 할레이션 + 그레인 + 블룸(M2 기준 구성)은 5.5ms, 여기에 M3 모듈과 weave·비네팅까지 모두 켜면 9.8ms입니다(Apple M3 Pro).
+
+Look 프리셋은 아직 없으며 이후 단계에서 추가할 예정입니다. 파라미터 그룹은 아직 Speak의 7개 그룹 구성을 따르며, [docs/DESIGN.md](docs/DESIGN.md) 7장의 그룹 구성은 이후 단계에서 반영할 예정입니다. 전체 계획은 [docs/DESIGN.md](docs/DESIGN.md)를 참고해 주세요.
 
 ## macOS 빌드
 
@@ -109,7 +125,9 @@ c++ -O2 -std=c++14 -I../ofx/include test_describe.cpp -o test_describe
 ./test_describe ../plugin/KeeKeeResolverFilmLook.ofx.bundle/Contents/MacOS/KeeKeeResolverFilmLook.ofx
 ```
 
-`test_describe`는 플러그인 식별자(`com.keekee.ResolverFilmLook`), 표시 이름, OFX 그룹(`KeeKee`), CUDA 미지원 선언, Status Strip·입력 색공간 기본값, 그레인 파라미터 범위(Grain 0~4, Roughness·Softness·Colour, Film Gauge 항목), Film Stock 항목 13개와 기본값, Push / Pull 범위도 함께 확인합니다.
+`test_describe`는 플러그인 식별자(`com.keekee.ResolverFilmLook`), 표시 이름, OFX 그룹(`KeeKee`), CUDA 미지원 선언, Status Strip·입력 색공간 기본값, 그레인 파라미터 범위(Grain 0~4, Roughness·Softness·Colour, Film Gauge 항목), Film Stock 항목 13개와 기본값, Push / Pull 범위, M3 파라미터 6개(Exposure, Highlight Rebuild, Flicker, Flicker Speed, Softening, Chromatic Aberration)의 범위와 기본값도 함께 확인합니다.
+
+`test_stock`의 S14는 M3 파라미터가 기본값일 때 스톡 LUT 모드 출력이 M2와 비트 단위로 같은지를, M2 빌드에서 미리 기록한 해시로 확인합니다. M3 모듈별 게이트는 `test_speak`의 G52~G56(Exposure, Highlight Rebuild, Flicker, Softening, Chromatic Aberration)과 `test_stock`의 S15·S16(스톡 모드의 Exposure, Highlight Rebuild)입니다.
 
 `test_speak_metal`, `test_speak_opencl`, `test_stock`은 저장소 루트의 `stocks/`, `prints/`를 읽으므로 `test/` 디렉터리에서 실행해 주세요.
 

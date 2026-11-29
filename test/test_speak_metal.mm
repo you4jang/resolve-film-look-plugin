@@ -437,8 +437,85 @@ int main()
           run(device, queue, W, H, p, "stock 500T + scopes", 1); }
         { SpeakParams p = baseParams(); p.enableTone = 0; p.outputMode = SPEAK_OUT_BAKE_REC709; use(1, p);
           run(device, queue, W, H, p, "stock Portra bake Rec.709", 2); }
+
+        // M3 in Stock LUT mode
+        printf("  -- M3 in stock LUT mode --\n");
+        { SpeakParams p = baseParams(); p.enableTone = 0; p.inputColorSpace = SPEAK_CS_REC709_G24; use(0, p);
+          p.exposure = 0.7f;
+          run(device, queue, W, H, p, "stock 500T + exposure +0.7", 0); }
+        { SpeakParams p = baseParams(); p.enableTone = 0; p.inputColorSpace = SPEAK_CS_REC709_G24; use(0, p);
+          p.sceneWhite = 2.5f;
+          run(device, queue, W, H, p, "stock 500T + highlight rebuild 2.5", 0); }
+        { SpeakParams p = baseParams(); p.enableTone = 0; p.inputColorSpace = SPEAK_CS_REC709_G24; use(1, p);
+          p.sceneWhite = 4.0f; p.exposure = -0.5f; p.scopeHD = 1; p.scopeDensity = 1;
+          run(device, queue, W, H, p, "stock Portra + rebuild 4 + exposure + scopes", 1); }
+        { SpeakParams p = halParams(1.0f, 2.0f); p.enableTone = 0; use(0, p);
+          p.exposure = 1.0f; p.flickerAmount = 0.3f; p.flickerSpeed = 1.0f; p.frameIndex = 77;
+          p.soften = 1.0f; p.chromaAb = 1.0f; p.enableGrain = 1; p.profile.grainAmount = 0.8f;
+          p.profile.bloomAmount = 0.3f; p.profile.weaveAmount = 0.2f;
+          runHot(device, queue, W, H, p, "stock 500T + every M3 module + optics", 0); }
+        { SpeakParams p = halParams(0.8f, 1.5f); p.enableTone = 0; use(1, p);
+          p.sceneWhite = 2.5f; p.soften = 0.7f; p.chromaAb = 0.6f; p.enableGrain = 1;
+          p.profile.grainAmount = 1.0f; p.profile.bloomAmount = 0.2f; p.scopeDensity = 1; p.scopeHD = 1;
+          p.frameIndex = 5;
+          runSrc(device, queue, 353, 225, p, "stock Portra + rebuild + soften + CA + scopes, 353x225", 1,
+                 makeHotFrame(353, 225)); }
         g_stock.data = nullptr; g_stock.floats = 0; g_stock.id = -1;
     }
+
+    // ------------------------------------------------------------ M3 (Parametric)
+    printf("  -- M3: exposure, highlight rebuild, flicker, softening, chromatic aberration --\n");
+    { SpeakParams p = baseParams(); p.inputColorSpace = SPEAK_CS_REC709_G24; p.exposure = 1.3f;
+      run(device, queue, W, H, p, "exposure +1.3 (tone)", 0); }
+    { SpeakParams p = baseParams(); p.enableTone = 0; p.exposure = -2.0f;
+      run(device, queue, W, H, p, "exposure -2 standalone", 0); }
+    { SpeakParams p = halParams(1.0f, 2.0f); p.exposure = 0.8f;
+      runHot(device, queue, W, H, p, "exposure + halation (excess sees it)", 0); }
+    { SpeakParams p = baseParams(); p.inputColorSpace = SPEAK_CS_REC709_G24; p.sceneWhite = 2.5f;
+      run(device, queue, W, H, p, "highlight rebuild 2.5 (tone)", 0); }
+    { SpeakParams p = baseParams(); p.enableTone = 0; p.inputColorSpace = SPEAK_CS_REC709_G24; p.sceneWhite = 4.0f;
+      p.strength = 0.6f;
+      run(device, queue, W, H, p, "highlight rebuild 4 standalone s0.6", 0); }
+    { SpeakParams p = baseParams(); p.enableOptics = 1; p.flickerAmount = 0.3f; p.flickerSpeed = 1.0f;
+      p.frameIndex = 123;
+      run(device, queue, W, H, p, "flicker 0.3 frame 123", 0); }
+    { SpeakParams p = baseParams(); p.enableOptics = 1; p.flickerAmount = 0.5f; p.flickerSpeed = 3.0f;
+      p.frameIndex = 98765; p.scopeHD = 1; p.scopeDensity = 1;
+      run(device, queue, W, H, p, "flicker 0.5 speed 3 frame 98765 + scopes", 1); }
+    { SpeakParams p = baseParams(); p.enableOptics = 1; p.soften = 0.0f;
+      run(device, queue, W, H, p, "softening 0 (skip path)", 0); }
+    { SpeakParams p = halParams(0.0f, 1.0f); p.soften = 1.0f;
+      runHot(device, queue, W, H, p, "softening 1", 0); }
+    { SpeakParams p = halParams(0.0f, 1.0f); p.soften = 0.5f; p.enableGrain = 1; p.profile.grainAmount = 1.0f;
+      p.frameIndex = 12;
+      runHot(device, queue, W, H, p, "softening 0.5 + grain", 0); }
+    { SpeakParams p = halParams(0.9f, 1.5f); p.soften = 1.0f; p.enableGrain = 1; p.profile.grainAmount = 0.6f;
+      p.profile.bloomAmount = 0.4f; p.profile.bloomVeil = 0.2f; p.frameIndex = 12; p.scopeDensity = 1;
+      runHot(device, queue, W, H, p, "softening + halation + grain + bloom + parade", 1); }
+    { SpeakParams p = halParams(0.0f, 1.0f); p.soften = 1.0f; p.enableGrain = 1; p.profile.grainAmount = 0.7f;
+      p.viewMode = SPEAK_VIEW_GRAIN; p.frameIndex = 12;
+      runHot(device, queue, W, H, p, "softening + grain isolated view", 0); }
+    { SpeakParams p = halParams(0.0f, 1.0f); p.soften = 1.0f; p.profile.bloomAmount = 0.6f;
+      p.viewMode = SPEAK_VIEW_BLOOM;
+      runHot(device, queue, W, H, p, "softening + bloom isolated view", 0); }
+    { SpeakParams p = halParams(0.0f, 1.0f); p.soften = 1.0f;
+      runHot(device, queue, 1280, 720, p, "softening 1 at 1280x720", 0); }
+    { SpeakParams p = baseParams(); p.enableOptics = 1; p.profile = stockProfile(); p.chromaAb = 1.0f;
+      run(device, queue, W, H, p, "chromatic aberration 1", 0); }
+    { SpeakParams p = baseParams(); p.enableOptics = 1; p.chromaAb = 1.0f;
+      runHot(device, queue, 333, 197, p, "chromatic aberration odd dims 333x197", 0); }
+    { SpeakParams p = baseParams(); p.enableOptics = 1; p.profile = stockProfile(); p.chromaAb = 0.7f;
+      p.profile.weaveAmount = 0.4f; p.frameIndex = 137; p.scopeHD = 1; p.scopeDensity = 1; p.statusStrip = 1;
+      speakcore::packStatusText(p, "ca + weave");
+      run(device, queue, W, H, p, "CA + weave + scopes + strip (chrome pinned)", 1); }
+    { SpeakParams p = halParams(0.8f, 1.5f); p.enableGrain = 1;
+      p.profile.grainAmount = 0.5f; p.profile.bloomAmount = 0.4f;
+      p.profile.bloomVeil = 0.15f; p.profile.vignAmount = 0.7f;
+      p.profile.weaveAmount = 0.3f; p.frameIndex = 41;
+      p.exposure = 0.5f; p.sceneWhite = 1.5f; p.flickerAmount = 0.2f; p.flickerSpeed = 0.5f;
+      p.soften = 0.8f; p.chromaAb = 0.9f;
+      runSrc(device, queue, 353, 225, p, "everything at once + M3, 353x225", 0,
+             makeHotFrame(353, 225)); }
 
     printf("\n%s (%d failures)\n", g_fail ? "PARITY FAILED" : "PARITY GREEN", g_fail);
     return g_fail ? 1 : 0;

@@ -43,7 +43,8 @@
     "colour and split toning, optical halation / bloom / veil / vignette, " \
     "density-domain grain with Roughness / Softness shaping (Film Gauge presets " \
     "set grain amount, grain size and halation radius together), " \
-    "and a deterministic gate weave. Film Stock switches the tone stage to baked "\
+    "a deterministic gate weave, and (M3) Exposure, Highlight Rebuild for " \
+    "Rec.709 sources, Softening, Chromatic Aberration and Flicker. Film Stock switches the tone stage to baked "\
     "two-stage tables for 12 reference stocks (negative with push/pull, printer "\
     "lights, print), from AllastorV/Fixer's datasheet-based spectral model "\
     "(Apache 2.0); these are approximate emulations, not supplied or endorsed by "\
@@ -166,6 +167,8 @@ public:
 
         m_InputCS       = fetchChoiceParam("inputColorSpace");
         m_OutputMode    = fetchChoiceParam("outputMode");
+        m_Exposure      = fetchDoubleParam("exposure");
+        m_HighlightRebuild = fetchDoubleParam("highlightRebuild");
         m_StockPreset   = fetchChoiceParam("stockPreset");
         m_FilmStock     = fetchChoiceParam("filmStock");
         m_PushPull      = fetchDoubleParam("pushPull");
@@ -199,10 +202,14 @@ public:
         m_BloomAmount   = fetchDoubleParam("bloomAmount");
         m_BloomRadius   = fetchDoubleParam("bloomRadius");
         m_BloomVeil     = fetchDoubleParam("bloomVeil");
+        m_Soften        = fetchDoubleParam("soften");
         m_VignAmount    = fetchDoubleParam("vignAmount");
         m_VignField     = fetchDoubleParam("vignField");
+        m_ChromaAb      = fetchDoubleParam("chromaAb");
         m_WeaveAmount   = fetchDoubleParam("weaveAmount");
         m_WeaveSpeed    = fetchDoubleParam("weaveSpeed");
+        m_FlickerAmount = fetchDoubleParam("flickerAmount");
+        m_FlickerSpeed  = fetchDoubleParam("flickerSpeed");
         m_EnableGrain   = fetchBooleanParam("enableGrain");
         m_GrainAmount   = fetchDoubleParam("grainAmount");
         m_GrainSize     = fetchDoubleParam("grainSize");
@@ -265,8 +272,14 @@ public:
         const bool opticsOn = m_EnableOptics->getValueAtTime(t) && sOn &&
                               (m_BloomAmount->getValueAtTime(t) > 0.0 ||
                                m_VignAmount->getValueAtTime(t) > 0.0 ||
-                               m_WeaveAmount->getValueAtTime(t) > 0.0);
-        if (!toneOn && !dyeOn && !splitOn && !grainOn && !opticsOn) {
+                               m_WeaveAmount->getValueAtTime(t) > 0.0 ||
+                               m_Soften->getValueAtTime(t) > 0.0 ||
+                               m_ChromaAb->getValueAtTime(t) > 0.0 ||
+                               m_FlickerAmount->getValueAtTime(t) > 0.0);
+        // M3: Exposure and Highlight Rebuild act on any image (no stage needed)
+        const bool exposureOn = sOn && (m_Exposure->getValueAtTime(t) != 0.0 ||
+                                        m_HighlightRebuild->getValueAtTime(t) > 0.0);
+        if (!toneOn && !dyeOn && !splitOn && !grainOn && !opticsOn && !exposureOn) {
             p_IdentityClip = m_SrcClip; p_IdentityTime = t; return true;
         }
         return false;
@@ -346,8 +359,9 @@ private:
         // Strength is the global look mix and the NEW optics (bloom, vignette,
         // weave) ride it even with Film Tone off — greying it under tone-off
         // would strand controls that genuinely respond to it (review finding).
-        const bool opticsMix = m_EnableOptics->getValue();
-        m_Strength->setEnabled(on || opticsMix);
+        // M3: Exposure and Highlight Rebuild ride Strength too and work with
+        // every stage off, so Strength always has something to mix.
+        m_Strength->setEnabled(true);
         m_EnableTone->setEnabled(!lut);
         m_StockPreset->setEnabled(spine);
         m_Contrast->setEnabled(spine);
@@ -387,6 +401,8 @@ private:
         m_BloomVeil->setEnabled(optics);
         m_VignAmount->setEnabled(optics); m_VignField->setEnabled(optics);
         m_WeaveAmount->setEnabled(optics); m_WeaveSpeed->setEnabled(optics);
+        m_Soften->setEnabled(optics); m_ChromaAb->setEnabled(optics);
+        m_FlickerAmount->setEnabled(optics); m_FlickerSpeed->setEnabled(optics);
         m_EnableOptics->setEnabled(true);
         // Grain is standalone (no spine required): gated on its own enable only,
         // and the matte floor additionally on a matte source being active
@@ -488,6 +504,15 @@ private:
         prof.vignField     = static_cast<float>(m_VignField->getValueAtTime(t));
         prof.weaveAmount   = static_cast<float>(m_WeaveAmount->getValueAtTime(t));
         prof.weaveSpeed    = static_cast<float>(m_WeaveSpeed->getValueAtTime(t));
+
+        // M3: the exposure stage (scene light right after decode), softening
+        // (before grain), chromatic aberration (in the weave pass) and flicker.
+        p.exposure      = static_cast<float>(m_Exposure->getValueAtTime(t));
+        p.sceneWhite    = static_cast<float>(m_HighlightRebuild->getValueAtTime(t));
+        p.flickerAmount = static_cast<float>(m_FlickerAmount->getValueAtTime(t));
+        p.flickerSpeed  = static_cast<float>(m_FlickerSpeed->getValueAtTime(t));
+        p.soften        = static_cast<float>(m_Soften->getValueAtTime(t));
+        p.chromaAb      = static_cast<float>(m_ChromaAb->getValueAtTime(t));
 
         // Film Stock (M2): choice 0 is Parametric (stockMode 0, the fields
         // above untouched); k > 0 selects speakstock::kStocks[k - 1]. The table
@@ -637,9 +662,12 @@ private:
         const bool grainOn = speakcore::grainActive(p);
         const bool lightOn = p.enableOptics != 0 && p.strength > 0.0f &&
                              (pf.bloomAmount > 0.0f || pf.vignAmount > 0.0f ||
-                              pf.weaveAmount > 0.0f ||
+                              pf.weaveAmount > 0.0f || p.soften > 0.0f ||
+                              p.chromaAb > 0.0f || p.flickerAmount > 0.0f ||
                               ((toneOn || stockOn) && pf.halAmount > 0.0f));
+        const bool expOn   = p.strength > 0.0f && (p.exposure != 0.0f || p.sceneWhite > 0.0f);
         std::string s;
+        if (expOn)   s += "1\x02" "exposure ";
         if (toneOn)  s += "2\x02tone ";
         if (stockOn) s += "2\x02stock ";
         if (dyeOn)   s += "3\x02" "dye ";
@@ -779,6 +807,12 @@ private:
     OFX::DoubleParam*  m_VignField;
     OFX::DoubleParam*  m_WeaveAmount;
     OFX::DoubleParam*  m_WeaveSpeed;
+    OFX::DoubleParam*  m_Exposure;          // M3
+    OFX::DoubleParam*  m_HighlightRebuild;  // M3 (SpeakParams.sceneWhite)
+    OFX::DoubleParam*  m_FlickerAmount;     // M3
+    OFX::DoubleParam*  m_FlickerSpeed;      // M3
+    OFX::DoubleParam*  m_Soften;            // M3
+    OFX::DoubleParam*  m_ChromaAb;          // M3
     OFX::BooleanParam* m_EnableGrain;
     OFX::DoubleParam*  m_GrainAmount;
     OFX::DoubleParam*  m_GrainSize;
@@ -908,6 +942,26 @@ void SpeakPluginFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, O
         c->setParent(*grpColor);
         page->addChild(*c);
     }
+    // M3: the exposure stage, on the scene light right after the input decode.
+    sDefDouble(p_Desc, page, "highlightRebuild", "Highlight Rebuild (stops)",
+               "For display-referred (Rec.709) sources such as AI video: re-expands the top of "
+               "the range so display white becomes a scene highlight this many stops brighter "
+               "(1.0 -> 2^stops), before the film sees it. Without it a Rec.709 white is only "
+               "~2.5 stops over 18% gray and a film print renders it as light grey, so the "
+               "picture looks dim and flat. 18% gray and everything darker are untouched. One "
+               "gain per pixel keeps hue and saturation ratios; it is read from the pixel's "
+               "near-white content (its smallest channel with its luminance), so near-neutral "
+               "highlights expand fully, pastels less and pure saturated colours not at all. "
+               "This is an "
+               "ESTIMATE: it widens clipped highlights into a range that does not exist in the "
+               "source, so it invents highlight detail rather than recovering it, and results "
+               "vary from clip to clip. Rides Strength. 0 = off, bit-exact.",
+               0.0, 0.0, 5.0, 0.05, grpColor);
+    sDefDouble(p_Desc, page, "exposure", "Exposure (stops)",
+               "Scene exposure in stops, applied to the decoded scene light ahead of everything "
+               "else (vignette, halation, the film stock or tone curve), so +1 is exactly twice "
+               "the light for every stage and the scopes. Rides Strength. 0 = off, bit-exact.",
+               0.0, -4.0, 4.0, 0.01, grpColor);
     {
         OFX::ChoiceParamDescriptor* c = p_Desc.defineChoiceParam("outputMode");
         c->setLabels("Output", "Output", "Output");
@@ -989,7 +1043,9 @@ void SpeakPluginFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, O
     }
     sDefDouble(p_Desc, page, "strength", "Strength",
                "Blends the film tone scale in. 0 = identity (untouched); 1 = full film "
-               "response. Raise from 0 to dial the look.", 0.0, 0.0, 1.0, 0.01, grpTone);
+               "response. Raise from 0 to dial the look. Every other stage rides it too "
+               "(Exposure and Highlight Rebuild included), so 0 is always the untouched "
+               "image.", 0.0, 0.0, 1.0, 0.01, grpTone);
     sDefDouble(p_Desc, page, "contrast", "Contrast (Print Gamma)",
                "Scales the print's contrast index. 1 keeps the stock's native ~1.4 system "
                "gamma; higher is punchier, lower is softer.", 1.0, 0.5, 2.0, 0.01, grpTone);
@@ -1083,13 +1139,16 @@ void SpeakPluginFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, O
                       "that bounced off the film base and re-exposed the negative from behind "
                       "(that one needs Film Tone on — no negative, nothing to re-expose); bloom "
                       "and its veiling floor are glare in the viewing optics AFTER the print, "
-                      "energy-conserving by construction; gate weave is the transport's "
-                      "sub-pixel picture wander. Halation, bloom and grain have isolated Views "
-                      "showing exactly what they add; vignette and weave are visible directly.");
+                      "energy-conserving by construction; softening is a fine diffusion that "
+                      "blurs the picture but not the grain; chromatic aberration is the lens's "
+                      "lateral colour; gate weave is the transport's sub-pixel picture wander "
+                      "and flicker its exposure wander. Halation, bloom and grain have isolated "
+                      "Views showing exactly what they add; the others are visible directly.");
 
     sDefBool(p_Desc, page, "enableOptics", "Enable Light",
-             "Toggle the whole optical group (vignette, halation, bloom, gate weave) to "
-             "compare against the same grade without it.", false, grpLight);
+             "Toggle the whole optical group (vignette, chromatic aberration, halation, "
+             "bloom, softening, gate weave, flicker) to compare against the same grade "
+             "without it.", false, grpLight);
     sDefDouble(p_Desc, page, "halAmount", "Halation",
                "How much scattered light re-exposes the negative. 0 is off and is bit-exact "
                "identity — the whole scatter pass is skipped. Raise for the red bloom around "
@@ -1121,6 +1180,14 @@ void SpeakPluginFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, O
                "Raising it trades halo for floor; the trade is energy-neutral away from the "
                "frame edges (border clamp leaks a little at the very edge, as with halation).",
                0.10, 0.0, 0.9, 0.01, grpLight);
+    sDefDouble(p_Desc, page, "soften", "Softening",
+               "A weak diffusion against over-sharp sources (AI and heavily sharpened video): "
+               "mixes the picture toward a small blur of itself (sigma ~1.2 px at 1080p, a "
+               "fixed fraction of frame HEIGHT so it holds from proxy to full res). Mean-"
+               "preserving: flat areas are untouched. Applied BEFORE the grain, so the grain "
+               "stays as sharp as the Grain controls set it. The blur size and the strength at "
+               "1 are modelled defaults. 0 = off, bit-exact.",
+               0.0, 0.0, 1.0, 0.01, grpLight);
     sDefDouble(p_Desc, page, "vignAmount", "Vignette",
                "Natural cos^4 illumination falloff of the taking lens, applied to the light "
                "BEFORE the negative — corners ride down the film toe (contrast and color shift "
@@ -1133,6 +1200,14 @@ void SpeakPluginFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, O
                "about a normal lens; wider angles fall off harder. A modelled default, not a "
                "measured lens.",
                27.0, 5.0, 60.0, 0.1, grpLight);
+    sDefDouble(p_Desc, page, "chromaAb", "Chromatic Aberration",
+               "Lateral colour of the lens: red scaled out of the frame centre, blue in, green "
+               "untouched, growing toward the edges. At 1 the corners split by 0.3% of frame "
+               "height each way (~3 px at 1080p) — a modelled ceiling kept low on purpose. It "
+               "runs in the same final resample as the gate weave, so the grain splits with the "
+               "picture at the edges, which a real lens would not do. Result view only. 0 = off, "
+               "bit-exact.",
+               0.0, 0.0, 1.0, 0.01, grpLight);
     sDefDouble(p_Desc, page, "weaveAmount", "Gate Weave",
                "The transport's picture-position wander, as a percentage of frame height "
                "(0.05 is about half a pixel at 1080p). A deterministic function of the frame "
@@ -1143,6 +1218,17 @@ void SpeakPluginFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, O
                "Time scale of the weave pattern. 1 = the modelled default transport; higher "
                "is a nervier gate, lower a lazier one.",
                1.0, 0.1, 4.0, 0.01, grpLight);
+    sDefDouble(p_Desc, page, "flickerAmount", "Flicker (stops)",
+               "Frame-to-frame exposure wander of the shutter and lamp, in stops: the whole "
+               "frame brightens and darkens together, never by more than this amount, before "
+               "the film stock or tone curve. A deterministic function of the frame number "
+               "(slow, smooth noise, centred on 0) — scrubbing repeats exactly. 0 = off, "
+               "bit-exact.",
+               0.0, 0.0, 0.5, 0.005, grpLight);
+    sDefDouble(p_Desc, page, "flickerSpeed", "Flicker Speed",
+               "Time scale of the flicker pattern. 1 = the modelled default (wander over 2 to 8 "
+               "frames); higher is faster, lower slower.",
+               1.0, 0.25, 4.0, 0.01, grpLight);
 
     // ---------------------------------------------------------------- 6 · Grain
     // Standalone (no spine required): grain is the emulsion's own noise on

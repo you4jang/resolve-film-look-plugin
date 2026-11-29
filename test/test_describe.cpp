@@ -11,7 +11,9 @@
 // It also checks the externally visible identity (identifier, label, group,
 // description notice), that no CUDA render path is advertised, and the
 // ship defaults of Status Strip (off) and Input Color Space (Rec.709 G2.4),
-// the M1 grain surface and the M2 Film Stock / Push-Pull surface.
+// the M1 grain surface, the M2 Film Stock / Push-Pull surface and the M3
+// controls (Exposure, Highlight Rebuild, Flicker, Softening, Chromatic
+// Aberration).
 //
 // Build: c++ -O2 -std=c++14 -I../ofx/include test_describe.cpp -o test_describe
 // Run:   ./test_describe ../plugin/KeeKeeResolverFilmLook.ofx.bundle/Contents/MacOS/KeeKeeResolverFilmLook.ofx
@@ -491,6 +493,26 @@ int main(int argc, char** argv)
                   paramDoubleIs("pushPull", kOfxParamPropMin, -2.0) &&
                   paramDoubleIs("pushPull", kOfxParamPropMax, 2.0),
                   "pushPull exists, -2..+2 stops, default 0");
+            // M3 surface: every new control exists with its range and an
+            // identity default (Flicker Speed's 1 is inert while Flicker is 0).
+            struct M3Param { const char* name; double def, mn, mx; };
+            const M3Param m3[] = {
+                { "exposure",         0.0, -4.0, 4.0 },
+                { "highlightRebuild", 0.0,  0.0, 5.0 },
+                { "flickerAmount",    0.0,  0.0, 0.5 },
+                { "flickerSpeed",     1.0, 0.25, 4.0 },
+                { "soften",           0.0,  0.0, 1.0 },
+                { "chromaAb",         0.0,  0.0, 1.0 },
+            };
+            for (const M3Param& q : m3) {
+                char what[160];
+                snprintf(what, sizeof(what), "%s exists, %g..%g, default %g", q.name, q.mn, q.mx, q.def);
+                check(paramDoubleIs(q.name, kOfxParamPropDefault, q.def) &&
+                      paramDoubleIs(q.name, kOfxParamPropMin, q.mn) &&
+                      paramDoubleIs(q.name, kOfxParamPropMax, q.mx), what);
+            }
+            check(paramHintHas("highlightRebuild", "does not exist in the source"),
+                  "Highlight Rebuild hint says it invents detail the source does not hold");
         }
 
         st = plug->mainEntry(kOfxActionUnload, nullptr, nullptr, nullptr);

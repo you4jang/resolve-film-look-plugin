@@ -21,6 +21,11 @@
 //   S12 accuracy against Fixer: dE2000 median <= 0.5 and p95 <= 2.0 per
 //       condition (test/fixtures/stock_ref.bin, tools/bake/make_fixture.py)
 //   S13 Rec.709, ACEScct and DWG/DI nodes render the same scene alike
+//   S14 with every M3 field at its default, Stock LUT mode is bit-identical
+//       to M2 (output hashes recorded from the M2 build before any M3 change)
+//   S15 Exposure +1 stop in Stock LUT mode == the scene light x2
+//   S16 Highlight Rebuild: a Rec.709 white patch prints brighter, 18% gray
+//       holds, nothing clips or goes NaN
 //
 // Build (from test/):
 //   c++ -O2 -std=c++14 -I../plugin test_stock.cpp -o test_stock && ./test_stock
@@ -699,6 +704,175 @@ static void gateInputSpaces()
           fmt("(max dE2000 %.4f, %.4f, %.4f)", w709, wCct, wDi));
 }
 
+// ------------------------------------------- S14 M3 fields at 0 == M2
+// M2 golden Stock LUT configurations (shared verbatim by the generator and test_stock.cpp).
+// Indices into speakstock::kStocks: 3 = Vision3 500T, 6 = Portra 400, 10 = Ektachrome E100, 11 = Tri-X 400.
+static const int kGoldenStockCount = 7;
+static int goldenStockIndex(int k)
+{
+    static const int idx[kGoldenStockCount] = { 3, 3, 6, 11, 10, 3, 6 };
+    return idx[k];
+}
+static SpeakParams goldenStockParams(int k, const speakstock::Tables& t)
+{
+    SpeakParams p = {};
+    p.inputColorSpace = SPEAK_CS_REC709_G24;
+    p.outputMode = SPEAK_OUT_WORKING;
+    p.viewMode = SPEAK_VIEW_RESULT;
+    p.enableTone = 0; p.enableDye = 1; p.enableSplit = 1; p.enableOptics = 0;
+    p.profile = speakcore::stockProfile(SPEAK_STOCK_NEUTRAL);
+    p.strength = 1.0f;
+    p.frameIndex = 7;
+    p.stockMode = SPEAK_STOCKMODE_LUT;
+    t.applyTo(p);
+    switch (k) {
+    case 0: break;                                                        // 500T, plain
+    case 1: p.enableOptics = 1; p.enableGrain = 1;                        // 500T, every optics module
+            p.profile.halAmount = 0.8f; p.profile.halRadius = 2.0f; p.profile.halThresh = 0.4f;
+            p.profile.grainAmount = 1.2f; p.profile.grainRough = 0.2f;
+            p.profile.bloomAmount = 0.3f; p.profile.bloomVeil = 0.1f;
+            p.profile.vignAmount = 0.5f; p.profile.vignField = 30.0f;
+            p.profile.weaveAmount = 0.2f; p.stockPush = 0.5f;
+            p.profile.printerLights[0] = 2.0f; p.profile.printerLights[2] = -1.0f; p.profile.printerMaster = 0.5f; break;
+    case 2: p.inputColorSpace = SPEAK_CS_DWG_INTERMEDIATE; p.strength = 0.8f;   // Portra, scopes, dye + split
+            p.scopeHD = 1; p.scopeDensity = 1;
+            for (int c = 0; c < 3; ++c) { p.profile.subSat[c] = 0.5f; p.profile.subSatKnee[c] = 2.2f; }
+            p.profile.splitShadow[2] = 0.05f; p.profile.splitHigh[0] = -0.04f; break;
+    case 3: p.inputColorSpace = SPEAK_CS_ACESCCT; p.outputMode = SPEAK_OUT_BAKE_REC709;   // Tri-X baked, grain
+            p.enableGrain = 1; p.profile.grainAmount = 2.0f; p.profile.grainColor = 0.0f; break;
+    case 4: p.viewMode = SPEAK_VIEW_SPLIT; p.enableOptics = 1;          // E100 split view (weave pinned)
+            p.profile.weaveAmount = 0.3f; p.profile.vignAmount = 0.6f; break;
+    case 5: p.viewMode = SPEAK_VIEW_GRAIN; p.enableGrain = 1; p.profile.grainAmount = 1.0f; break;
+    default: p.viewMode = SPEAK_VIEW_BLOOM; p.enableOptics = 1; p.profile.bloomAmount = 0.5f;
+             p.profile.halAmount = 0.6f; p.profile.halThresh = 0.5f; break;
+    }
+    return p;
+}
+// Recorded from the M2 build (commit c9e569a) before any M3 change.
+static const uint64_t kGoldenM2Stock[kGoldenStockCount] = {
+    0x8d185f8f56716d3cull, 0xc8e7a3c2c0e6a895ull, 0xf4c42a4b2125ac90ull,
+    0x7c7e75b2cf1bf041ull, 0x7033e05e7e4a0cecull, 0x29f6ce3bbbda0dd3ull,
+    0x27b56630f20a8c13ull,
+};
+static void gateStockM2()
+{
+    printf("S14 M3 fields at their defaults: Stock LUT mode is bit-identical to M2\n");
+    const int W = 64, H = 40;
+    std::vector<float> src = goldenFrame(W, H), dst(src.size());
+    int same = 0, sameInert = 0;
+    for (int k = 0; k < kGoldenStockCount; ++k) {
+        const speakstock::Tables& t = g_tables[goldenStockIndex(k)];
+        SpeakParams p = goldenStockParams(k, t);
+        speakFrame(src.data(), W, H, p, dst.data(), t.data.data());
+        if (goldenHash(dst) == kGoldenM2Stock[k]) ++same;
+        // the speed control is inert while its amount is 0 (it has no default effect)
+        p.flickerSpeed = 3.7f;
+        speakFrame(src.data(), W, H, p, dst.data(), t.data.data());
+        if (goldenHash(dst) == kGoldenM2Stock[k]) ++sameInert;
+    }
+    check(same == kGoldenStockCount, "7 M2 Stock LUT configurations reproduce their recorded output hash",
+          fmt("(%.0f/7)", same));
+    check(sameInert == kGoldenStockCount, "... and Flicker Speed alone changes nothing", fmt("(%.0f/7)", sameInert));
+}
+
+// ------------------------------------------- S15 exposure in Stock LUT mode
+static void gateStockExposure()
+{
+    printf("S15 Exposure in Stock LUT mode: +1 stop == scene light x2 (halation included)\n");
+    const int idx = stockIndex("kodak-vision3-500t");
+    const float* lut = g_tables[idx].data.data();
+    const int W = 96, H = 64;
+    std::vector<float> src(static_cast<size_t>(W) * H * 4), dbl(src.size()), a(src.size()), b(src.size());
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            const size_t i = (static_cast<size_t>(y) * W + x) * 4;
+            const float d2 = float((x - 40) * (x - 40) + (y - 32) * (y - 32));
+            const float u = float(x) / (W - 1);
+            src[i + 0] = d2 < 9.0f ? 8.0f : 0.02f + 0.3f * u;
+            src[i + 1] = d2 < 9.0f ? 7.0f : 0.03f + 0.2f * u;
+            src[i + 2] = d2 < 9.0f ? 6.0f : 0.05f + 0.1f * (1.0f - u);
+            src[i + 3] = 1.0f;
+            for (int c = 0; c < 3; ++c) dbl[i + c] = 2.0f * src[i + c];
+            dbl[i + 3] = 1.0f;
+        }
+    SpeakParams p = stockParams(idx, SPEAK_CS_LINEAR);
+    p.enableOptics = 1; p.profile.halAmount = 1.0f; p.profile.halRadius = 2.0f; p.profile.halThresh = 0.6f;
+    p.enableGrain = 1; p.profile.grainAmount = 1.0f; p.profile.bloomAmount = 0.2f; p.flickerSpeed = 1.0f;
+    SpeakParams pe = p; pe.exposure = 1.0f;
+    speakFrame(src.data(), W, H, pe, a.data(), lut);
+    speakFrame(dbl.data(), W, H, p, b.data(), lut);
+    double d = 0.0;
+    for (size_t k = 0; k < a.size(); ++k) d = std::max(d, static_cast<double>(std::fabs(a[k] - b[k])));
+    check(d < 1e-6, "linear node: exposure +1 == the scene x2 through the stock (halation, grain, bloom on)",
+          fmt("(max diff %.2e)", d));
+    // Rec.709 node, no spatial modules: per-pixel against the re-encoded x2 input
+    SpeakParams q = stockParams(idx, SPEAK_CS_REC709_G24);
+    q.flickerSpeed = 1.0f;
+    SpeakParams qe = q; qe.exposure = 1.0f;
+    std::vector<float> in, in2;
+    for (int k = 0; k <= 64; ++k) {
+        const float l = 0.45f * k / 64.0f;
+        for (int c = 0; c < 3; ++c) {
+            in.push_back(encodeFromLinear(SPEAK_CS_REC709_G24, l * (c == 0 ? 1.0f : c == 1 ? 0.8f : 0.6f)));
+            in2.push_back(encodeFromLinear(SPEAK_CS_REC709_G24, 2.0f * l * (c == 0 ? 1.0f : c == 1 ? 0.8f : 0.6f)));
+        }
+    }
+    const std::vector<float> o1 = runRow(qe, lut, in), o2 = runRow(q, lut, in2);
+    double d2 = 0.0;
+    for (size_t k = 0; k < o1.size(); ++k) d2 = std::max(d2, static_cast<double>(std::fabs(o1[k] - o2[k])));
+    check(d2 < 2e-5, "Rec.709 node: exposure +1 == input re-encoded at x2 (CST round-trip bound)", fmt("(max diff %.2e)", d2));
+}
+
+// ------------------------------------------- S16 Highlight Rebuild through a stock
+static void gateStockRebuild()
+{
+    printf("S16 Highlight Rebuild: a Rec.709 white patch through the stock prints brighter, never clips\n");
+    const float white = 1.0f, gray = encodeFromLinear(SPEAK_CS_REC709_G24, 0.18f);
+    const float sws[3] = { 0.0f, 2.5f, 4.0f };
+    // 500T (2383 print) is the stated target. Portra (Endura paper) is shown
+    // for comparison: its print is already near paper white at Rebuild 0, so
+    // its white gains less.
+    for (const char* id : { "kodak-vision3-500t", "kodak-portra400" }) {
+        const bool target = std::strcmp(id, "kodak-vision3-500t") == 0;
+        const int idx = stockIndex(id);
+        const float* lut = g_tables[idx].data.data();
+        float wOut[3], gOut[3], rOut[3][3], mx = 0.0f;
+        bool finite = true;
+        for (int s = 0; s < 3; ++s) {
+            SpeakParams p = stockParams(idx, SPEAK_CS_REC709_G24);
+            p.sceneWhite = sws[s];
+            std::vector<float> in = { white, white, white, gray, gray, gray };
+            // plus a full code-value ramp and saturated primaries for NaN / clip
+            for (int k = 0; k <= 255; ++k) { const float v = k / 255.0f; in.push_back(v); in.push_back(v * 0.7f); in.push_back(v * 0.2f); }
+            const float prim[6][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 }, { 1, 1, 0 }, { 0, 1, 1 }, { 1, 0, 1 } };
+            for (auto& c : prim) { in.push_back(c[0]); in.push_back(c[1]); in.push_back(c[2]); }
+            const std::vector<float> o = runRow(p, lut, in);
+            wOut[s] = o[1]; gOut[s] = o[4];
+            const size_t ir = 6 + 256 * 3;   // the pure red primary
+            rOut[s][0] = o[ir]; rOut[s][1] = o[ir + 1]; rOut[s][2] = o[ir + 2];
+            for (size_t k = 0; k < o.size(); ++k) {
+                finite = finite && std::isfinite(o[k]);
+                mx = std::max(mx, o[k]);
+            }
+        }
+        printf("    %-20s white out G %.4f / %.4f / %.4f   18%% gray out G %.4f / %.4f / %.4f  (Rebuild 0 / 2.5 / 4), max code %.4f\n",
+               id, wOut[0], wOut[1], wOut[2], gOut[0], gOut[1], gOut[2], mx);
+        const float gain = target ? 0.05f : 0.0f;
+        check(wOut[1] > wOut[0] + gain && wOut[2] > wOut[1],
+              (std::string(id) + (target ? ": white prints clearly brighter (+0.05 code) with Rebuild 2.5, more at 4"
+                                         : ": white prints brighter with Rebuild 2.5, more at 4")).c_str(),
+              fmt("(%.4f -> %.4f -> %.4f)", wOut[0], wOut[1], wOut[2]));
+        printf("    %-20s pure red (1,0,0) out RGB %.4f %.4f %.4f / %.4f %.4f %.4f  (Rebuild 0 / 2.5)\n",
+               id, rOut[0][0], rOut[0][1], rOut[0][2], rOut[1][0], rOut[1][1], rOut[1][2]);
+        check(gOut[0] == gOut[1] && gOut[1] == gOut[2], (std::string(id) + ": 18% gray is unchanged by Rebuild").c_str());
+        check(rOut[0][0] == rOut[1][0] && rOut[0][1] == rOut[1][1] && rOut[0][2] == rOut[1][2] &&
+              rOut[1][0] == rOut[2][0], (std::string(id) + ": a pure red patch is not expanded (saturated colour does not wash out)").c_str());
+        check(finite, (std::string(id) + ": no NaN or Inf anywhere (ramp, primaries, white)").c_str());
+        check(mx < 1.0f, (std::string(id) + ": every output below 1.0 (the print shoulder, not a clip)").c_str(),
+                  fmt("(max %.4f)", mx));
+    }
+}
+
 int main(int argc, char** argv)
 {
     if (argc > 1) g_root = argv[1];
@@ -716,6 +890,9 @@ int main(int argc, char** argv)
         gateGranularity();
         gateAccuracy();
         gateInputSpaces();
+        gateStockM2();
+        gateStockExposure();
+        gateStockRebuild();
     } else {
         check(false, "stock gates S6..S12 need the shipped tables (run tools/bake/bake_stocks.py)");
     }

@@ -40,12 +40,13 @@ static void gateLayout()
     const size_t profFields = 82;   // see SpeakParams.h; keep in sync (+3 hal +5 grain +3 bloom +2 vign +2 weave)
     // v1.0: 16 v0.3 runtime fields + matteKeyMissing + statusStrip +
     // statusText[28] = 46 ahead of the profile, then maskExternal after it,
-    // then the 7 M2 stock fields (stockMode .. stockPrintInv).
-    const size_t parFields  = 47 + 7 + profFields;
+    // then the 7 M2 stock fields (stockMode .. stockPrintInv), then the 6 M3
+    // fields (exposure .. chromaAb).
+    const size_t parFields  = 47 + 7 + 6 + profFields;
     check(sizeof(float) == 4 && sizeof(int) == 4, "float/int are 4 bytes");
     check(sizeof(SpeakProfile) == profFields * 4, "sizeof(SpeakProfile)==328",
           (std::to_string(sizeof(SpeakProfile))).c_str());
-    check(sizeof(SpeakParams) == parFields * 4, "sizeof(SpeakParams)==544",
+    check(sizeof(SpeakParams) == parFields * 4, "sizeof(SpeakParams)==568",
           (std::to_string(sizeof(SpeakParams))).c_str());
     check(offsetof(SpeakParams, profile) == 46 * 4, "profile offset==184",
           (std::to_string(offsetof(SpeakParams, profile))).c_str());
@@ -59,6 +60,12 @@ static void gateLayout()
           (std::to_string(offsetof(SpeakParams, stockMode))).c_str());
     check(offsetof(SpeakParams, stockPrintInv) == 135 * 4, "stockPrintInv offset==540",
           (std::to_string(offsetof(SpeakParams, stockPrintInv))).c_str());
+    check(offsetof(SpeakParams, exposure) == 136 * 4, "exposure offset==544",
+          (std::to_string(offsetof(SpeakParams, exposure))).c_str());
+    check(offsetof(SpeakParams, flickerAmount) == 138 * 4, "flickerAmount offset==552",
+          (std::to_string(offsetof(SpeakParams, flickerAmount))).c_str());
+    check(offsetof(SpeakParams, chromaAb) == 141 * 4, "chromaAb offset==564",
+          (std::to_string(offsetof(SpeakParams, chromaAb))).c_str());
     // A few anchor offsets the GPU struct declarations must match.
     check(offsetof(SpeakProfile, printerLights) == 18 * 4, "printerLights offset==72");
     check(offsetof(SpeakProfile, prnDmin) == 22 * 4, "prnDmin offset==88");
@@ -240,7 +247,7 @@ static void gateScopeMatchesKernel()
             const float lin = k18Gray * std::exp2(inStops);
             const float enc = diEncode(lin);
             float oR, oG, oB;
-            processPixel(enc, enc, enc, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 4, 4, 100, 100, pr, kNoStats, nullptr, 1, oR, oG, oB); // the REAL pixel path
+            processPixel(enc, enc, enc, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 4, 4, 100, 100, pr, kNoStats, nullptr, 1, oR, oG, oB); // the REAL pixel path
             for (int ch = 0; ch < 3; ++ch) {
                 const float scopeOut = scopeYStops(inStops, ch, pr, nullptr);
                 const float outCh = (ch == 0) ? oR : (ch == 1) ? oG : oB;
@@ -272,7 +279,7 @@ static void gateBakeCST()
         const float lin = std::pow(10.0f, -3.0f + 5.0f * (i / 400.0f));
         const float enc = diEncode(lin);
         float oR, oG, oB;
-        processPixel(enc, enc, enc, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 4, 4, 100, 100, pr, kNoStats, nullptr, 1, oR, oG, oB);
+        processPixel(enc, enc, enc, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 4, 4, 100, 100, pr, kNoStats, nullptr, 1, oR, oG, oB);
         maxChroma = std::fmax(maxChroma, std::fmax(std::fabs(oR - oG), std::fabs(oG - oB)));
     }
     check(maxChroma < 2e-3f, "DWG neutral bakes to Rec.709 neutral",
@@ -282,7 +289,7 @@ static void gateBakeCST()
     {
         const float enc = diEncode(k18Gray);
         float oR, oG, oB;
-        processPixel(enc, enc, enc, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 4, 4, 100, 100, pr, kNoStats, nullptr, 1, oR, oG, oB);
+        processPixel(enc, enc, enc, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 4, 4, 100, 100, pr, kNoStats, nullptr, 1, oR, oG, oB);
         const float expect = std::pow(k18Gray, 1.0f / 2.4f);
         check(std::fabs(oR - expect) < 3e-3f, "18% gray -> correct Rec.709 code",
               (std::string("got=") + std::to_string(oR) + " want=" + std::to_string(expect)).c_str());
@@ -330,22 +337,22 @@ static void gateViewDelivery()
     pr.viewMode = SPEAK_VIEW_INPUT;
     pr.profile = neutralProfile();
     float oR, oG, oB;
-    processPixel(encGray, encGray, encGray, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 4, 4, 100, 100, pr, kNoStats, nullptr, 1, oR, oG, oB);
+    processPixel(encGray, encGray, encGray, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 4, 4, 100, 100, pr, kNoStats, nullptr, 1, oR, oG, oB);
     check(std::fabs(oR - rec709Gray) < 3e-3f, "bake+Input shows input in Rec.709",
           (std::string("got=") + std::to_string(oR) + " want=" + std::to_string(rec709Gray)).c_str());
     check(std::fabs(oR - encGray) > 0.1f, "bake+Input is NOT the raw DI buffer");
 
     // Working + Input view: bit-exact raw input pass-through.
     pr.outputMode = SPEAK_OUT_WORKING;
-    processPixel(encGray, encGray, encGray, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 4, 4, 100, 100, pr, kNoStats, nullptr, 1, oR, oG, oB);
+    processPixel(encGray, encGray, encGray, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 4, 4, 100, 100, pr, kNoStats, nullptr, 1, oR, oG, oB);
     check(oR == encGray, "working+Input is bit-exact raw input");
 
     // Bake + Split: left half (input) and right half (result) share Rec.709 —
     // the left-half pixel equals the delivered input, the right-half is baked.
     pr.outputMode = SPEAK_OUT_BAKE_REC709; pr.viewMode = SPEAK_VIEW_SPLIT;
     float lR, lG, lB, rR, rG, rB;
-    processPixel(encGray, encGray, encGray, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 10, 4, 100, 100, pr, kNoStats, nullptr, 1, lR, lG, lB);  // x<W/2 -> input
-    processPixel(encGray, encGray, encGray, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 90, 4, 100, 100, pr, kNoStats, nullptr, 1, rR, rG, rB);  // x>=W/2 -> result
+    processPixel(encGray, encGray, encGray, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 10, 4, 100, 100, pr, kNoStats, nullptr, 1, lR, lG, lB);  // x<W/2 -> input
+    processPixel(encGray, encGray, encGray, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 90, 4, 100, 100, pr, kNoStats, nullptr, 1, rR, rG, rB);  // x>=W/2 -> result
     check(std::fabs(lR - rec709Gray) < 3e-3f, "bake+Split left half is delivered input (Rec.709)");
     check(std::fabs(rR - rec709Gray) < 6e-3f, "bake+Split right half is result (Rec.709, same space)");
 }
@@ -760,8 +767,8 @@ static void gateHalScopeSeesScatter()
     buildHalScatter(src.data(), W, H, pr, arena.data(), scat.data());
 
     std::vector<uint32_t> withScat(SPEAK_STATS_UINTS), blind(SPEAK_STATS_UINTS);
-    computeStats(src.data(), scat.data(), nullptr, W, H, pr, nullptr, withScat.data());
-    computeStats(src.data(), nullptr,     nullptr, W, H, pr, nullptr, blind.data());   // the bug, simulated
+    computeStats(src.data(), scat.data(), nullptr, nullptr, W, H, pr, nullptr, withScat.data());
+    computeStats(src.data(), nullptr, nullptr, nullptr, W, H, pr, nullptr, blind.data());   // the bug, simulated
     int diff = 0;
     for (int k = 0; k < SPEAK_WF_COLS * SPEAK_WF_ROWS * 3; ++k)
         if (withScat[SPEAK_STATS_WF + k] != blind[SPEAK_STATS_WF + k]) diff++;
@@ -1888,8 +1895,8 @@ static void gateBloomScopeSeesBloom()
         }
     buildBloomScatter(lookBuf.data(), W, H, pr, arena.data(), scat.data());
     std::vector<uint32_t> withB(SPEAK_STATS_UINTS), blind(SPEAK_STATS_UINTS);
-    computeStats(src.data(), nullptr, scat.data(), W, H, pr, nullptr, withB.data());
-    computeStats(src.data(), nullptr, nullptr,     W, H, pr, nullptr, blind.data());
+    computeStats(src.data(), nullptr, nullptr, scat.data(), W, H, pr, nullptr, withB.data());
+    computeStats(src.data(), nullptr, nullptr, nullptr,     W, H, pr, nullptr, blind.data());
     int diff = 0;
     for (int k = 0; k < SPEAK_WF_COLS * SPEAK_WF_ROWS * 3; ++k)
         if (withB[SPEAK_STATS_WF + k] != blind[SPEAK_STATS_WF + k]) diff++;
@@ -2328,9 +2335,9 @@ static void gateVignetteParadeAndBloomView()
     pr.profile.vignAmount = 1.0f; pr.profile.vignField = 45.0f;
     pr.scopeDensity = 1;
     std::vector<uint32_t> withV(SPEAK_STATS_UINTS), blind(SPEAK_STATS_UINTS);
-    computeStats(src.data(), nullptr, nullptr, W, H, pr, nullptr, withV.data());
+    computeStats(src.data(), nullptr, nullptr, nullptr, W, H, pr, nullptr, withV.data());
     SpeakParams pr0 = pr; pr0.profile.vignAmount = 0.0f;
-    computeStats(src.data(), nullptr, nullptr, W, H, pr0, nullptr, blind.data());
+    computeStats(src.data(), nullptr, nullptr, nullptr, W, H, pr0, nullptr, blind.data());
     int diff = 0;
     for (int k = 0; k < SPEAK_WF_COLS * SPEAK_WF_ROWS * 3; ++k)
         if (withV[SPEAK_STATS_WF + k] != blind[SPEAK_STATS_WF + k]) diff++;
@@ -2362,6 +2369,566 @@ static void gateVignetteParadeAndBloomView()
         worst = std::fmax(worst, std::fabs(view[k] - k18Gray));
     check(worst < 1e-6f, "G42c bloom off -> the view is exactly flat gray (no auto-gain)",
           std::to_string(worst).c_str());
+}
+
+// =========================================================================
+// M3 — the exposure stage (Exposure, Highlight Rebuild, Flicker), Softening
+// and Chromatic Aberration. Stock-mode halves of these gates (and the M2
+// output hashes every new field must reproduce at 0) live in test_stock.cpp.
+// =========================================================================
+// Linear in, no spine, no optics: the pixel path is the bare transform, so a
+// gate reads exactly what the new stage did.
+static SpeakParams m3Params()
+{
+    SpeakParams pr = {};
+    pr.inputColorSpace = SPEAK_CS_LINEAR;
+    pr.outputMode = SPEAK_OUT_WORKING;
+    pr.strength = 1.0f;
+    pr.viewMode = SPEAK_VIEW_RESULT;
+    pr.profile = neutralProfile();
+    pr.flickerSpeed = 1.0f;
+    return pr;
+}
+static float maxAbsDiff(const std::vector<float>& a, const std::vector<float>& b)
+{
+    float m = 0.0f;
+    for (size_t k = 0; k < a.size(); ++k) m = std::fmax(m, std::fabs(a[k] - b[k]));
+    return m;
+}
+static bool sameBits(const std::vector<float>& a, const std::vector<float>& b)
+{
+    return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
+}
+// Scene-linear test card: per-channel gradients, a hot disc (halates) and a
+// hash texture, so every spatial stage has something to act on.
+static std::vector<float> m3Card(int W, int H)
+{
+    std::vector<float> f(static_cast<size_t>(W) * H * 4);
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            const size_t i = (static_cast<size_t>(y) * W + x) * 4;
+            const float u = static_cast<float>(x) / (W - 1), v = static_cast<float>(y) / (H - 1);
+            const float n = 0.5f + 0.5f * grainHash(static_cast<uint32_t>(x), static_cast<uint32_t>(y), 3u, 77u);
+            f[i + 0] = 0.01f + 0.9f * u * u + 0.05f * n;
+            f[i + 1] = 0.02f + 0.6f * v + 0.05f * n;
+            f[i + 2] = 0.03f + 0.4f * (1.0f - u) + 0.05f * n;
+            f[i + 3] = 0.3f + 0.6f * u;
+            const float dx = x - 0.4f * W, dy = y - 0.5f * H;
+            if (dx * dx + dy * dy < 0.01f * W * W) { f[i + 0] = 6.0f; f[i + 1] = 5.0f; f[i + 2] = 4.0f; }
+        }
+    return f;
+}
+
+static void gateExposure()
+{
+    printf("G52 Exposure: +1 stop == scene light x2, wherever the look reads scene light\n");
+    const int W = 96, H = 64;
+    std::vector<float> src = m3Card(W, H), dbl(src.size()), a(src.size()), b(src.size());
+    for (size_t k = 0; k < src.size(); k += 4) {
+        dbl[k] = 2.0f * src[k]; dbl[k + 1] = 2.0f * src[k + 1]; dbl[k + 2] = 2.0f * src[k + 2]; dbl[k + 3] = src[k + 3];
+    }
+    // the full Parametric look: halation (its excess must see the exposure),
+    // vignette, dye, split, grain and bloom
+    SpeakParams p = halParams(SPEAK_CS_LINEAR, 0.8f, 2.0f, 0.6f);
+    p.flickerSpeed = 1.0f;
+    p.profile.subSat[0] = p.profile.subSat[1] = p.profile.subSat[2] = 0.5f;
+    p.profile.vignAmount = 0.5f; p.profile.bloomAmount = 0.3f;
+    p.enableGrain = 1; p.profile.grainAmount = 0.8f;
+    SpeakParams pe = p;
+    pe.exposure = 1.0f;
+    speakFrame(src.data(), W, H, pe, a.data());
+    speakFrame(dbl.data(), W, H, p, b.data());
+    const float d = maxAbsDiff(a, b);
+    check(d < 1e-6f, "G52a Parametric: exposure +1 on the card == the card x2 (halation, vignette, grain, bloom on)",
+          std::to_string(d).c_str());
+
+    // Rec.709 node: the doubled card is re-encoded, so allow the CST round trip
+    {
+        std::vector<float> s7(src.size()), d7(src.size());
+        for (size_t k = 0; k < src.size(); k += 4) {
+            for (int c = 0; c < 3; ++c) {
+                const float l = std::fmin(src[k + c], 0.45f);
+                s7[k + c] = encodeFromLinear(SPEAK_CS_REC709_G24, l);
+                d7[k + c] = encodeFromLinear(SPEAK_CS_REC709_G24, 2.0f * l);
+            }
+            s7[k + 3] = d7[k + 3] = src[k + 3];
+        }
+        SpeakParams q = p; q.inputColorSpace = SPEAK_CS_REC709_G24; q.profile.halThresh = 0.3f;
+        SpeakParams qe = q; qe.exposure = 1.0f;
+        speakFrame(s7.data(), W, H, qe, a.data());
+        speakFrame(d7.data(), W, H, q, b.data());
+        const float d2 = maxAbsDiff(a, b);
+        check(d2 < 2e-5f, "G52b Rec.709 node: exposure +1 == input re-encoded at x2 (CST round-trip bound)",
+              std::to_string(d2).c_str());
+    }
+
+    // The scopes read the same exposure: the histogram and the density parade
+    // of the exposed card are those of the doubled card, bin for bin.
+    {
+        SpeakParams s = p; s.profile.bloomAmount = 0.0f; s.scopeHD = 1; s.scopeDensity = 1;
+        SpeakParams se = s; se.exposure = 1.0f;
+        std::vector<float> scE, scD;
+        buildScatterFor(src, W, H, se, scE);
+        buildScatterFor(dbl, W, H, s, scD);
+        std::vector<uint32_t> stE(SPEAK_STATS_UINTS), stD(SPEAK_STATS_UINTS), stBlind(SPEAK_STATS_UINTS);
+        computeStats(src.data(), scE.data(), nullptr, nullptr, W, H, se, nullptr, stE.data());
+        computeStats(dbl.data(), scD.data(), nullptr, nullptr, W, H, s, nullptr, stD.data());
+        computeStats(src.data(), scD.data(), nullptr, nullptr, W, H, s, nullptr, stBlind.data());
+        int diff = 0, blind = 0;
+        for (int k = 0; k < SPEAK_STATS_UINTS; ++k) { diff += stE[k] != stD[k]; blind += stE[k] != stBlind[k]; }
+        check(diff == 0, "G52c histogram + density parade of exposure +1 == those of the x2 card",
+              (std::to_string(diff) + " slots differ").c_str());
+        check(blind > 10, "G52d an exposure-blind measurement differs (so the wiring is load-bearing)",
+              (std::to_string(blind) + " slots").c_str());
+    }
+
+    // identity: exposure alone at strength 0, and finite over the whole range
+    {
+        SpeakParams z = m3Params(); z.strength = 0.0f; z.exposure = 3.0f;
+        speakFrame(src.data(), W, H, z, a.data());
+        check(sameBits(a, src), "G52e strength 0 stays bit-exact identity with Exposure +3");
+        bool finite = true;
+        for (float ev = -4.0f; ev <= 4.0f; ev += 1.0f) {
+            SpeakParams q = p; q.exposure = ev;
+            speakFrame(src.data(), W, H, q, a.data());
+            for (float v : a) finite = finite && std::isfinite(v);
+        }
+        check(finite, "G52f Exposure -4..+4 renders finite");
+        SpeakParams h = m3Params(); h.exposure = 0.5f; h.strength = 0.5f;
+        float lr, lg, lb;
+        sceneLinear(SPEAK_CS_LINEAR, 0.2f, 0.2f, 0.2f, 1.0f, h, lr, lg, lb);
+        check(std::fabs(lr / 0.2f - std::exp2(0.25f)) < 1e-6f, "G52g Exposure rides Strength (0.5 stop at strength 0.5 = 2^0.25)",
+              std::to_string(lr / 0.2f).c_str());
+    }
+}
+
+static void gateHighlightRebuild()
+{
+    printf("G53 Highlight Rebuild: 18%% and below untouched, white -> 2^stops, monotone, C1, hue-safe\n");
+    const float sw = 2.5f, P = std::exp2(sw);
+    SpeakParams p = m3Params(); p.sceneWhite = sw;
+    auto f = [&](float d) { float r, g, b; sceneLinear(SPEAK_CS_LINEAR, d, d, d, 1.0f, p, r, g, b); return r; };
+    bool below = true;
+    for (int i = 0; i <= 1800; ++i) {
+        const float d = 0.18f * i / 1800.0f;
+        float r, g, b;
+        sceneLinear(SPEAK_CS_LINEAR, d, 0.5f * d, 0.25f * d, 1.0f, p, r, g, b);
+        below = below && r == d && g == 0.5f * d && b == 0.25f * d;
+    }
+    check(below, "G53a every pixel whose max channel is <= 0.18 is bit-exact untouched");
+    check(std::fabs(f(1.0f) - P) < 1e-5f * P, "G53b display white 1.0 -> 2^2.5",
+          (std::to_string(f(1.0f)) + " want " + std::to_string(P)).c_str());
+    bool mono = true;
+    float prev = f(0.0f);
+    for (int i = 1; i <= 4000; ++i) {
+        const float d = 4.0f * i / 4000.0f, v = f(d);
+        if (!(v > prev)) mono = false;
+        prev = v;
+    }
+    check(mono, "G53c strictly increasing over 0..4 (display white and beyond)");
+    // C1 at both joins: one-sided difference quotients agree. A C0-only join
+    // (e.g. holding g at P past white) jumps the slope by ~67% at d = 1.
+    const float h = 1e-3f;
+    double worst = 0.0;
+    for (float k : { 0.18f, 1.0f }) {
+        const double sL = (static_cast<double>(f(k)) - f(k - h)) / h;
+        const double sR = (static_cast<double>(f(k + h)) - f(k)) / h;
+        worst = std::fmax(worst, std::fabs(sL - sR) / sR);
+    }
+    check(worst < 0.01, "G53d C1 at 0.18 and at 1.0 (one-sided slopes agree within 1%)", std::to_string(worst).c_str());
+    {
+        float r, g, b;
+        sceneLinear(SPEAK_CS_LINEAR, 0.9f, 0.45f, 0.2f, 1.0f, p, r, g, b);
+        const double k0 = r / 0.9, k1 = g / 0.45, k2 = b / 0.2;
+        const double spread = std::fmax(std::fabs(k0 - k1), std::fabs(k0 - k2)) / k0;
+        check(spread < 1e-6 && k0 > 1.05, "G53e one gain for all three channels (hue and saturation ratios kept)",
+              (std::to_string(k0) + " spread " + std::to_string(spread)).c_str());
+    }
+    // The level is sqrt(min(R,G,B) * Y): pure primaries and secondaries are not
+    // expanded, a pastel less than a neutral of the same brightest channel (a
+    // max(R,G,B) level washed saturated highlights out toward white).
+    for (int cs : { SPEAK_CS_LINEAR, SPEAK_CS_REC709_G24, SPEAK_CS_ACESCCT }) {
+        SpeakParams q = p; q.inputColorSpace = cs;
+        const float prim[3][3] = { { 1, 0, 0 }, { 0, 0, 1 }, { 1, 1, 0 } };
+        bool pure = true;
+        for (auto& c : prim) {
+            const float e0 = encodeFromLinear(cs, c[0]), e1 = encodeFromLinear(cs, c[1]), e2 = encodeFromLinear(cs, c[2]);
+            float r, g, b;
+            sceneLinear(cs, e0, e1, e2, 1.0f, q, r, g, b);
+            float r0, g0, b0;
+            SpeakParams off = q; off.sceneWhite = 0.0f;
+            sceneLinear(cs, e0, e1, e2, 1.0f, off, r0, g0, b0);
+            pure = pure && r == r0 && g == g0 && b == b0;
+        }
+        auto gainOf = [&](float lr, float lg, float lb) {
+            float r, g, b;
+            sceneLinear(cs, encodeFromLinear(cs, lr), encodeFromLinear(cs, lg), encodeFromLinear(cs, lb), 1.0f, q, r, g, b);
+            return r / decodeToLinear(cs, encodeFromLinear(cs, lr));
+        };
+        const float gN = gainOf(1.0f, 1.0f, 1.0f), gP = gainOf(1.0f, 0.8f, 0.7f);
+        char nm[120], dt[120];
+        snprintf(nm, sizeof(nm), "G53i cs %d: pure (1,0,0) (0,0,1) (1,1,0) gain exactly 1.0 at Rebuild 2.5", cs);
+        check(pure, nm);
+        snprintf(nm, sizeof(nm), "G53j cs %d: pastel (1,0.8,0.7) gain is > 1 but below the neutral's", cs);
+        snprintf(dt, sizeof(dt), "(pastel %.3f, neutral %.3f)", gP, gN);
+        check(gP > 1.05f && gP < gN - 0.5f, nm, dt);
+    }
+    {
+        const int W = 64, H = 40;
+        std::vector<float> src = m3Card(W, H), a(src.size()), b(src.size());
+        SpeakParams q = halParams(SPEAK_CS_LINEAR, 0.8f, 2.0f, 0.6f); q.flickerSpeed = 1.0f;
+        speakFrame(src.data(), W, H, q, a.data());
+        q.sceneWhite = 0.0f;
+        speakFrame(src.data(), W, H, q, b.data());
+        check(sameBits(a, b), "G53f Highlight Rebuild 0 is bit-exact (the stage is skipped)");
+        SpeakParams z = m3Params(); z.strength = 0.0f; z.sceneWhite = 4.0f;
+        speakFrame(src.data(), W, H, z, a.data());
+        check(sameBits(a, src), "G53g strength 0 stays bit-exact identity with Highlight Rebuild 4");
+    }
+    {
+        SpeakParams s = p; s.strength = 0.5f;
+        float r, g, b;
+        sceneLinear(SPEAK_CS_LINEAR, 1.0f, 1.0f, 1.0f, 1.0f, s, r, g, b);
+        check(std::fabs(r - std::exp2(1.25f)) < 1e-5f, "G53h rides Strength (white -> 2^1.25 at strength 0.5)",
+              std::to_string(r).c_str());
+    }
+}
+
+static void gateFlicker()
+{
+    printf("G54 Flicker: deterministic, bounded, smooth, centred, frame-uniform\n");
+    SpeakParams p = m3Params(); p.enableOptics = 1; p.flickerAmount = 0.3f; p.flickerSpeed = 1.0f;
+    const int N = 20000;
+    std::vector<double> s(N);
+    for (int f = 0; f < N; ++f) { p.frameIndex = f; s[f] = flickerStops(p); }
+    bool det = true;
+    for (int f = 0; f < 200; ++f) { p.frameIndex = 199 - f; det = det && flickerStops(p) == static_cast<float>(s[199 - f]); }
+    check(det, "G54a same frame -> same value, in any order");
+    double mx = 0.0, step = 0.0, mean = 0.0, c1 = 0.0, c0 = 0.0;
+    for (int f = 0; f < N; ++f) { mx = std::fmax(mx, std::fabs(s[f])); mean += s[f]; }
+    mean /= N;
+    for (int f = 0; f + 1 < N; ++f) {
+        step = std::fmax(step, std::fabs(s[f + 1] - s[f]));
+        c1 += (s[f] - mean) * (s[f + 1] - mean);
+    }
+    for (int f = 0; f < N; ++f) c0 += (s[f] - mean) * (s[f] - mean);
+    const double lag1 = c1 / c0;
+    check(mx <= 0.3 + 1e-6 && mx > 0.15, "G54b |flicker| <= Amount and it uses its range",
+          ("max " + std::to_string(mx)).c_str());
+    check(step < 0.5 * 0.3, "G54c adjacent frames differ by < half the Amount (smooth, not per-frame noise)",
+          ("max step " + std::to_string(step)).c_str());
+    check(lag1 > 0.5, "G54d lag-1 autocorrelation > 0.5 (low-frequency)", std::to_string(lag1).c_str());
+    check(std::fabs(mean) < 0.03, "G54e long-run mean ~ 0 stops over 20000 frames", std::to_string(mean).c_str());
+    {
+        SpeakParams q = p; q.flickerAmount = 0.5f;
+        double m5 = 0.0;
+        for (int f = 0; f < N; ++f) { q.frameIndex = f; m5 = std::fmax(m5, std::fabs(flickerStops(q))); }
+        check(m5 <= 0.5 + 1e-6, "G54f bound holds at the 0.5 stop ceiling", std::to_string(m5).c_str());
+    }
+    // frame-uniform: the whole picture gets ONE gain
+    {
+        const int W = 64, H = 40;
+        std::vector<float> src = m3Card(W, H), a(src.size()), b(src.size());
+        p.frameIndex = 1234;
+        const float want = std::exp2(flickerStops(p));
+        speakFrame(src.data(), W, H, p, a.data());
+        double worst = 0.0;
+        for (size_t k = 0; k < src.size(); k += 4)
+            for (int c = 0; c < 3; ++c) worst = std::fmax(worst, std::fabs(a[k + c] / src[k + c] - want));
+        check(worst < 1e-6 && std::fabs(want - 1.0f) > 1e-3f, "G54g one gain over the whole frame (position-independent)",
+              (std::to_string(want) + " dev " + std::to_string(worst)).c_str());
+        speakFrame(src.data(), W, H, p, b.data());
+        check(sameBits(a, b), "G54h re-render of the same frame is bit-identical");
+        SpeakParams z = p; z.flickerAmount = 0.0f;
+        speakFrame(src.data(), W, H, z, a.data());
+        check(sameBits(a, src), "G54i Amount 0 is bit-exact pass-through");
+        z = p; z.enableOptics = 0;
+        speakFrame(src.data(), W, H, z, a.data());
+        check(sameBits(a, src), "G54j Enable Light off is bit-exact pass-through");
+    }
+}
+
+// Mean squared horizontal neighbour difference: the high-frequency energy.
+static double hfEnergy(const std::vector<float>& img, int W, int H)
+{
+    double s = 0.0; size_t n = 0;
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x + 1 < W; ++x) {
+            const size_t i = (static_cast<size_t>(y) * W + x) * 4;
+            for (int c = 0; c < 3; ++c) { const double d = img[i + 4 + c] - img[i + c]; s += d * d; n++; }
+        }
+    return s / n;
+}
+// Checkerboard of `cell`-px squares between lo and hi (linear), opaque.
+static std::vector<float> checkerFrame(int W, int H, int cell, float lo, float hi)
+{
+    std::vector<float> f(static_cast<size_t>(W) * H * 4);
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            const size_t i = (static_cast<size_t>(y) * W + x) * 4;
+            const float v = (((x / cell) + (y / cell)) & 1) ? hi : lo;
+            f[i + 0] = v; f[i + 1] = v; f[i + 2] = v; f[i + 3] = 1.0f;
+        }
+    return f;
+}
+// sigma (px) of the production soft blur, from the impulse response's second moment
+static double softImpulseSigma(int W, int H)
+{
+    SpeakParams p = m3Params(); p.enableOptics = 1; p.soften = 1.0f;
+    std::vector<float> look(static_cast<size_t>(W) * H * 3, 0.0f), scat(look.size());
+    std::vector<float> arena(static_cast<size_t>(halArenaPixels(W, H)) * 3, 0.0f);
+    const int cx = W / 2, cy = H / 2;
+    look[(static_cast<size_t>(cy) * W + cx) * 3] = 1.0f;
+    buildSoftScatter(look.data(), W, H, p, arena.data(), scat.data());
+    double m0 = 0.0, m2 = 0.0;
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            const double w = scat[(static_cast<size_t>(y) * W + x) * 3];
+            m0 += w; m2 += w * (static_cast<double>(x - cx) * (x - cx));
+        }
+    return std::sqrt(m2 / m0);
+}
+
+static void gateSoften()
+{
+    printf("G55 Softening: mean-preserving, monotone, small and format-relative, grain survives\n");
+    const int W = 256, H = 1080;   // sigma is % of HEIGHT: test at the 1080p datum
+    std::vector<float> chk = checkerFrame(W, H, 6, 0.05f, 0.6f), a(chk.size()), b(chk.size());
+    SpeakParams p = m3Params(); p.enableOptics = 1;
+    // identity
+    {
+        p.soften = 0.0f;
+        speakFrame(chk.data(), W, H, p, a.data());
+        check(sameBits(a, chk), "G55a Softening 0 is bit-exact pass-through");
+        SpeakParams q = p; q.soften = 1.0f; q.enableOptics = 0;
+        speakFrame(chk.data(), W, H, q, a.data());
+        check(sameBits(a, chk), "G55b Enable Light off is bit-exact pass-through");
+        q.enableOptics = 1; q.strength = 0.0f;
+        speakFrame(chk.data(), W, H, q, a.data());
+        check(sameBits(a, chk), "G55c strength 0 stays bit-exact identity");
+    }
+    // flat field untouched, mean held on a textured one
+    {
+        std::vector<float> flat = flatFrame(W, H, 0.3f, 1.0f), fo(flat.size());
+        SpeakParams q = p; q.soften = 1.0f;
+        speakFrame(flat.data(), W, H, q, fo.data());
+        const float d = maxAbsDiff(fo, flat);
+        check(d < 1e-6f, "G55d a flat field is untouched", std::to_string(d).c_str());
+        speakFrame(chk.data(), W, H, q, a.data());
+        const double rel = std::fabs(frameEnergy(a) / frameEnergy(chk) - 1.0);
+        check(rel < 1e-4, "G55e frame mean preserved (energy-conserving mix)", std::to_string(rel).c_str());
+    }
+    // high frequencies fall monotonically with the control
+    {
+        double prev = hfEnergy(chk, W, H), r1 = 0.0;
+        bool mono = true;
+        const double e0 = prev;
+        for (float s : { 0.25f, 0.5f, 0.75f, 1.0f }) {
+            SpeakParams q = p; q.soften = s;
+            speakFrame(chk.data(), W, H, q, a.data());
+            const double e = hfEnergy(a, W, H);
+            if (!(e < prev)) mono = false;
+            prev = e; r1 = e / e0;
+        }
+        check(mono, "G55f HF energy falls strictly as Softening rises 0 -> 0.25 -> ... -> 1");
+        check(r1 > 0.25 && r1 < 0.75, "G55g at 1 the HF energy is visibly cut but not mushed (0.25..0.75 of input)",
+              std::to_string(r1).c_str());
+    }
+    // the blur is small and scales with frame height
+    {
+        const double s1 = softImpulseSigma(64, 1080), s2 = softImpulseSigma(64, 2160);
+        check(std::fabs(s1 - 1.2) < 0.15, "G55h blur sigma ~1.2 px at 1080p (impulse second moment)", std::to_string(s1).c_str());
+        check(std::fabs(s2 / s1 - 2.0) < 0.2, "G55i ... and ~2x at 2160p (format-relative)", std::to_string(s2 / s1).c_str());
+    }
+    // Grain is added AFTER the softening, so it keeps its RMS. Two ledgers:
+    //  - the grain FIELD: each pixel's density increment divided by the
+    //    sigma its own (grain-free) density calls for, on the dense 6 px
+    //    checker — this is what blurring the grain would cut;
+    //  - the raw density-increment RMS on a card of large cells (64 px), where
+    //    softening barely changes which densities exist. (On the 6 px checker
+    //    the raw RMS moves ~13% because grain follows density and the blur
+    //    pulls edge pixels toward mid density — a property of the picture,
+    //    not of the grain.)
+    {
+        SpeakParams g = p; g.enableGrain = 1; g.profile.grainAmount = 1.5f; g.frameIndex = 11;
+        // field RMS (normalized) and raw RMS of the grain increment, green channel
+        auto grainLedger = [&](const std::vector<float>& with, const std::vector<float>& without,
+                               double& field, double& raw) {
+            double f2 = 0.0, r2 = 0.0; size_t n = 0;
+            for (size_t k = 0; k < with.size(); k += 4) {
+                const double D = density10(without[k + 1]);
+                const double Dc = D < 0.0 ? 0.0 : (D > 4.0 ? 4.0 : D);
+                const double d = density10(with[k + 1]) - D;
+                if (Dc > 0.05) { f2 += d * d / Dc; n++; }
+                r2 += d * d;
+            }
+            field = std::sqrt(f2 / n);
+            raw = std::sqrt(r2 / (with.size() / 4));
+        };
+        auto run = [&](const std::vector<float>& img, float soft, double& field, double& raw) {
+            SpeakParams on = g, off = g; on.soften = soft; off.soften = soft; off.enableGrain = 0;
+            speakFrame(img.data(), W, H, on, a.data());
+            speakFrame(img.data(), W, H, off, b.data());
+            grainLedger(a, b, field, raw);
+        };
+        double f0, f1, raw0, raw1, unused;
+        run(chk, 0.0f, f0, unused);
+        run(chk, 1.0f, f1, unused);
+        check(std::fabs(f1 / f0 - 1.0) < 0.05, "G55j grain field RMS at Softening 1 within +-5% of Softening 0 (6 px checker)",
+              std::to_string(f1 / f0).c_str());
+        std::vector<float> big = checkerFrame(W, H, 64, 0.05f, 0.6f);
+        run(big, 0.0f, unused, raw0);
+        run(big, 1.0f, unused, raw1);
+        check(std::fabs(raw1 / raw0 - 1.0) < 0.05, "G55k raw grain RMS at Softening 1 within +-5% of Softening 0 (64 px cells)",
+              std::to_string(raw1 / raw0).c_str());
+        // the strawman: soften the GRAINY picture (blur after grain) — it must fail the field ledger
+        SpeakParams on = g; on.soften = 0.0f;
+        SpeakParams off = on; off.enableGrain = 0;
+        speakFrame(chk.data(), W, H, on, a.data());
+        speakFrame(chk.data(), W, H, off, b.data());
+        std::vector<float> la(static_cast<size_t>(W) * H * 3), lb(la.size()), sa(la.size()), sb(la.size());
+        for (size_t k = 0, j = 0; k < a.size(); k += 4, j += 3)
+            for (int c = 0; c < 3; ++c) { la[j + c] = a[k + c]; lb[j + c] = b[k + c]; }
+        SpeakParams sp = p; sp.soften = 1.0f;
+        std::vector<float> arena(static_cast<size_t>(halArenaPixels(W, H)) * 3);
+        buildSoftScatter(la.data(), W, H, sp, arena.data(), sa.data());
+        buildSoftScatter(lb.data(), W, H, sp, arena.data(), sb.data());
+        std::vector<float> wa(a.size()), wb(a.size());
+        for (size_t j = 0, k = 0; j < la.size(); j += 3, k += 4) {
+            float ra = la[j], ga = la[j + 1], ba = la[j + 2], rb = lb[j], gb = lb[j + 1], bb = lb[j + 2];
+            softApplyPixel(ra, ga, ba, sa[j], sa[j + 1], sa[j + 2], sp);
+            softApplyPixel(rb, gb, bb, sb[j], sb[j + 1], sb[j + 2], sp);
+            wa[k + 1] = ga; wb[k + 1] = gb;
+        }
+        double fs;
+        grainLedger(wa, wb, fs, unused);
+        check(fs / f0 < 0.9, "G55l the blur-after-grain strawman DOES lose grain (so G55j can fail)",
+              std::to_string(fs / f0).c_str());
+    }
+    // the density parade measures the softened result
+    {
+        SpeakParams q = p; q.soften = 1.0f; q.scopeDensity = 1;
+        std::vector<float> look(static_cast<size_t>(W) * H * 3), ss(look.size());
+        for (size_t k = 0, j = 0; k < chk.size(); k += 4, j += 3)
+            for (int c = 0; c < 3; ++c) look[j + c] = chk[k + c];
+        std::vector<float> arena(static_cast<size_t>(halArenaPixels(W, H)) * 3);
+        buildSoftScatter(look.data(), W, H, q, arena.data(), ss.data());
+        std::vector<uint32_t> withS(SPEAK_STATS_UINTS), blind(SPEAK_STATS_UINTS);
+        computeStats(chk.data(), nullptr, ss.data(), nullptr, W, H, q, nullptr, withS.data());
+        SpeakParams q0 = q; q0.soften = 0.0f;
+        computeStats(chk.data(), nullptr, nullptr, nullptr, W, H, q0, nullptr, blind.data());
+        int diff = 0;
+        for (int k = 0; k < SPEAK_STATS_UINTS; ++k) diff += withS[k] != blind[k];
+        check(diff > 0, "G55m the density parade sees the softening", (std::to_string(diff) + " slots").c_str());
+    }
+}
+
+// Intensity centroid of one channel inside a window.
+static void centroid(const std::vector<float>& img, int W, int x0, int y0, int x1, int y1, int c,
+                     double& cx, double& cy)
+{
+    double s = 0.0, sx = 0.0, sy = 0.0;
+    for (int y = y0; y <= y1; ++y)
+        for (int x = x0; x <= x1; ++x) {
+            const double v = img[(static_cast<size_t>(y) * W + x) * 4 + c];
+            s += v; sx += v * x; sy += v * y;
+        }
+    cx = sx / s; cy = sy / s;
+}
+
+static void gateChromaticAberration()
+{
+    printf("G56 Chromatic aberration: centre fixed, R out / B in by the stated amount, G untouched, adds to weave\n");
+    const int W = 321, H = 181;   // odd: the centre is a pixel
+    const float cxf = 0.5f * (W - 1), cyf = 0.5f * (H - 1);
+    // a soft blob near the top-right corner on black
+    const float bx = cxf + 0.85f * (W - 1 - cxf), by = cyf + 0.85f * (H - 1 - cyf);
+    std::vector<float> src(static_cast<size_t>(W) * H * 4, 0.0f), a(src.size()), b(src.size()), w(src.size());
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            const size_t i = (static_cast<size_t>(y) * W + x) * 4;
+            const float d2 = (x - bx) * (x - bx) + (y - by) * (y - by);
+            const float v = std::exp(-d2 / (2.0f * 2.5f * 2.5f));
+            const float n = 0.01f * (0.5f + 0.5f * grainHash(static_cast<uint32_t>(x), static_cast<uint32_t>(y), 1u, 5u));
+            src[i + 0] = v; src[i + 1] = v; src[i + 2] = v; src[i + 3] = 0.5f + 20.0f * n;
+        }
+    SpeakParams p = m3Params(); p.enableOptics = 1;
+    speakFrame(src.data(), W, H, p, a.data());
+    check(sameBits(a, src), "G56a Chromatic Aberration 0 is bit-exact pass-through");
+    p.chromaAb = 1.0f;
+    speakFrame(src.data(), W, H, p, a.data());
+    const size_t ic = (static_cast<size_t>(cyf) * W + static_cast<size_t>(cxf)) * 4;
+    check(a[ic] == src[ic] && a[ic + 1] == src[ic + 1] && a[ic + 2] == src[ic + 2] && a[ic + 3] == src[ic + 3],
+          "G56b the centre pixel is bit-exact (all four channels)");
+    bool gSame = true;
+    for (size_t k = 0; k < src.size(); k += 4) gSame = gSame && a[k + 1] == src[k + 1] && a[k + 3] == src[k + 3];
+    check(gSame, "G56c green and alpha are untouched everywhere (weave off)");
+    const float k = caScale(W, H, p);
+    const float rhd = std::sqrt(cxf * cxf + cyf * cyf);
+    check(std::fabs(k * rhd - 0.003f * H) < 1e-5f * H, "G56d at 1.0 the corner shift is 0.3% of frame height",
+          (std::to_string(k * rhd) + " px").c_str());
+    const int x0 = static_cast<int>(bx) - 14, x1 = static_cast<int>(bx) + 14;
+    const int y0 = static_cast<int>(by) - 14, y1 = static_cast<int>(by) + 14;
+    double s0x, s0y, rx, ry, gx, gy, bxm, bym;
+    centroid(src, W, x0, y0, x1, y1, 1, s0x, s0y);
+    centroid(a, W, x0, y0, x1, y1, 0, rx, ry);
+    centroid(a, W, x0, y0, x1, y1, 1, gx, gy);
+    centroid(a, W, x0, y0, x1, y1, 2, bxm, bym);
+    const double ex = k * (bx - cxf), ey = k * (by - cyf), em = std::sqrt(ex * ex + ey * ey);
+    const double rErr = std::sqrt((rx - s0x - ex) * (rx - s0x - ex) + (ry - s0y - ey) * (ry - s0y - ey)) / em;
+    const double bErr = std::sqrt((bxm - s0x + ex) * (bxm - s0x + ex) + (bym - s0y + ey) * (bym - s0y + ey)) / em;
+    char buf[200];
+    snprintf(buf, sizeof(buf), "(R %+.3f,%+.3f  B %+.3f,%+.3f  want +-%.3f,%.3f px)",
+             rx - s0x, ry - s0y, bxm - s0x, bym - s0y, ex, ey);
+    check(rErr < 0.10 && bErr < 0.10, "G56e R moves outward, B inward, each by the designed shift +-10%", buf);
+    check(std::fabs(gx - s0x) < 1e-9 && std::fabs(gy - s0y) < 1e-9, "G56f green's centroid does not move");
+    // combined with weave: the displacements add
+    {
+        SpeakParams pw = p; pw.chromaAb = 0.0f; pw.profile.weaveAmount = 0.3f; pw.frameIndex = 137;
+        SpeakParams pb = pw; pb.chromaAb = 1.0f;
+        speakFrame(src.data(), W, H, pw, w.data());
+        speakFrame(src.data(), W, H, pb, b.data());
+        double wx, wy, cbx, cby, cgx, cgy;
+        centroid(w, W, x0, y0, x1, y1, 0, wx, wy);
+        centroid(b, W, x0, y0, x1, y1, 0, cbx, cby);
+        centroid(b, W, x0, y0, x1, y1, 1, cgx, cgy);
+        const double sumErr = std::sqrt((cbx - (wx + ex)) * (cbx - (wx + ex)) + (cby - (wy + ey)) * (cby - (wy + ey)));
+        const double wm = std::sqrt((wx - s0x) * (wx - s0x) + (wy - s0y) * (wy - s0y));
+        snprintf(buf, sizeof(buf), "(weave %.3f px, err %.4f px)", wm, sumErr);
+        check(wm > 0.2 && sumErr < 0.05, "G56g with gate weave: R shift == weave shift + CA shift", buf);
+        check(std::fabs(cgx - wx) < 1e-3 && std::fabs(cgy - wy) < 1e-3, "G56h ... and green follows the weave alone");
+    }
+    // diagnostic views and the scopes hold still
+    {
+        SpeakParams v = p; v.viewMode = SPEAK_VIEW_GRAIN;
+        SpeakParams v0 = v; v0.chromaAb = 0.0f;
+        speakFrame(src.data(), W, H, v, a.data());
+        speakFrame(src.data(), W, H, v0, b.data());
+        check(sameBits(a, b), "G56i isolated views are not displaced (Result view only)");
+        const int SW = 640, SH = 480;
+        std::vector<float> s2, o1, o2;
+        bloomScene(s2, SW, SH, 20.0f, 0.05f, 2.0f, 2.0f, 2.0f);
+        o1.resize(s2.size()); o2.resize(s2.size());
+        SpeakParams sc = m3Params(); sc.enableOptics = 1; sc.enableTone = 1;
+        sc.inputColorSpace = SPEAK_CS_DWG_INTERMEDIATE; sc.scopeHD = 1; sc.scopeDensity = 1;
+        sc.chromaAb = 1.0f;
+        speakFrame(s2.data(), SW, SH, sc, o1.data());
+        sc.chromaAb = 0.0f;
+        speakFrame(s2.data(), SW, SH, sc, o2.data());
+        std::vector<uint32_t> zstats(SPEAK_STATS_UINTS, 0u);
+        int diff = 0, pix = 0;
+        for (int y = 0; y < SH; ++y)
+            for (int x = 0; x < SW; ++x) {
+                float sr, sg, sb;
+                if (!(hdScopePixel(x, y, SW, SH, sc, nullptr, zstats.data(), sr, sg, sb) ||
+                      densityScopePixel(x, y, SW, SH, sc, zstats.data(), sr, sg, sb))) continue;
+                pix++;
+                const size_t i = (static_cast<size_t>(y) * SW + x) * 4;
+                diff += (o1[i] != o2[i] || o1[i + 1] != o2[i + 1] || o1[i + 2] != o2[i + 2]);
+            }
+        check(pix > 1000 && diff == 0, "G56j scope pixels identical with CA on (chrome is drawn after the shift)",
+              (std::to_string(diff) + " differed").c_str());
+    }
 }
 
 int main()
@@ -2417,6 +2984,11 @@ int main()
     gateProfilePins();
     gateCRIsNotBilinear();
     gateVignetteParadeAndBloomView();
+    gateExposure();
+    gateHighlightRebuild();
+    gateFlicker();
+    gateSoften();
+    gateChromaticAberration();
     printf("\n%s (%d failures)\n", g_fail ? "FAILED" : "ALL GATES GREEN", g_fail);
     return g_fail ? 1 : 0;
 }

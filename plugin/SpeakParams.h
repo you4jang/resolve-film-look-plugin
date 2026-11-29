@@ -225,6 +225,16 @@ typedef struct SpeakParams
     float stockNegBias;    // added back to the stored negative values (= Fixer's print x0)
     float stockPrintLo;    // print table domain start, log10 exposure (Fixer's print_lo)
     float stockPrintInv;   // 1 / (print_hi - print_lo) (Fixer's print_inv)
+
+    // ---- M3: exposure stage, softening, chromatic aberration, flicker
+    // (speak_core.h "EXPOSURE STAGE", "SOFTENING", "CHROMATIC ABERRATION").
+    // Every one is a bit-exact no-op at 0 and rides the global Strength.
+    float exposure;        // stops; scene-linear gain 2^exposure right after decode
+    float sceneWhite;      // Highlight Rebuild, stops: display white (1.0) -> 2^sceneWhite
+    float flickerAmount;   // stops, peak of the frame-to-frame exposure wander (Light group)
+    float flickerSpeed;    // time scale of the flicker pattern (1 = default)
+    float soften;          // 0..1 diffusion mix toward a small blur (Light group)
+    float chromaAb;        // 0..1 lateral colour; 1 = 0.3% of frame height at the corner
 } SpeakParams;
 
 // stockMode values
