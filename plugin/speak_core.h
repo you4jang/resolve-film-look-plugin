@@ -416,9 +416,11 @@ static inline float halSigmaPx(int H, const SpeakParams& pr)
     const float s = pr.profile.halRadius * 0.01f * static_cast<float>(H);
     return s < SPEAK_HAL_SIGMA_MIN ? SPEAK_HAL_SIGMA_MIN : s;
 }
+// Halation re-exposes the NEGATIVE, so it needs one: the Parametric spine
+// (Film Tone on) or the stock tables (Stock LUT mode), and strength > 0.
 static inline bool halActive(const SpeakParams& pr)
 {
-    return (pr.enableTone != 0) && (pr.strength > 0.0f) && (halAmountOf(pr) > 0.0f);
+    return ((pr.enableTone != 0) || (pr.stockMode != 0)) && (pr.strength > 0.0f) && (halAmountOf(pr) > 0.0f);
 }
 
 // ---- pyramid geometry (identical arithmetic in all four backends) ----
@@ -1083,6 +1085,174 @@ static inline void weaveSamplePixel(const float* img, int W, int H,
 }
 
 // ---------------------------------------------------------------------------
+// STOCK LUT MODE (M2) — Fixer's two-stage film model, baked.
+//
+// tools/bake runs AllastorV/Fixer's spectral negative -> print simulation
+// (Apache 2.0) and stores, per stock, three NEGATIVE tables and one PRINT table
+// (speak_stock.h loads them; the layout is in SpeakParams.h SpeakStockTables).
+// This is a line-for-line restatement of Fixer's film_eval
+// (engine/src/render.cu) with tetrahedral instead of trilinear sampling:
+//   1. coords = DI-encode(scene linear, DaVinci Wide Gamut)
+//   2. acc    = sum_s w_s * NEG_s(coords)   (s = under/normal/over; w from push)
+//              NEG values are PRINT LOG10 EXPOSURE (stored minus stockNegBias)
+//   3. q_c    = (acc_c + printer offset_c - print_lo) * print_inv
+//              printer offset = (master + light_c) points * 0.025 logE;
+//              +points = more light in the printer = denser print = LESS of
+//              that colour on screen (Fixer W01 §3, the same sign as
+//              chainDensity's printerOff)
+//   4. out    = DI-decode(PRINT(q))
+//
+// WHAT THE OUTPUT IS (Fixer bake_luts.bake_stage_b, filmemu/spectral.py
+// Chain.display_linear): the print's dye densities seen through the
+// projector (2383) or viewing illuminant (Endura, Multigrade, the slide),
+// converted CIE XYZ -> DaVinci Wide Gamut and scaled so that print white
+// (3 log E above the print's mid-grey point) is 1.0 in its largest channel.
+// So it is DISPLAY-REFERRED linear light in DWG: the tone mapping is IN the
+// table (the print's toe and shoulder). Fixer's own contract (docs/USER-
+// GUIDE.md "the plugin is the display transform") is that nothing after it
+// tone-maps again; Fixer then only gamut-converts and encodes (rec709_g24 is a
+// pure 2.4 power, W01 §2).
+//
+// HOW IT IS WIRED HERE, so contrast is applied exactly once: the stock REPLACES
+// toneChannel (the Parametric spine is skipped entirely in this mode). The
+// working-space linear value (vignetted, halation re-exposure added: the
+// negative's exposure) is matrixed to DWG, run through the tables, matrixed
+// back to the working gamut and handed on as the look's linear light. The
+// output encode that follows (encodeFromLinear(input space), or the Rec.709
+// bake) is the same gamut-convert + transfer Fixer applies to its film value,
+// so a Rec.709 node returns Fixer's "Output: Rec.709 / Gamma 2.4" picture and a
+// DWG/DI node returns Fixer's "Output: DWG / Intermediate" picture (deliver it
+// with no further DRT, as Fixer requires). Subtractive colour, split tone,
+// grain and bloom then act on that print-referred light, as they do on the
+// Parametric spine's output.
+//
+// Gamut matrices: colour-science matrix_RGB_to_RGB with Bradford adaptation,
+// exactly as Fixer's spaces._matrix (Rec.709 and DWG share D65, so that pair
+// is a plain primaries change; ACES AP1's D60 white is Bradford-adapted).
+// Linear and DWG linear inputs are DWG already.
+// ---------------------------------------------------------------------------
+static const float kStock709toDWG[9] = {
+    0.56276746f, 0.32351659f, 0.11371596f,
+    0.07775464f, 0.74957735f, 0.17266802f,
+    0.06466920f, 0.19199869f, 0.74333211f };
+static const float kStockDWGto709[9] = {
+    1.89861490f,-0.79217618f,-0.10643872f,
+   -0.16894879f, 1.48897575f,-0.32002697f,
+   -0.12153916f,-0.31567585f, 1.43721501f };
+static const float kStockAP1toDWG[9] = {
+    0.91467753f, 0.00447906f, 0.08084341f,
+    0.03079375f, 0.78450535f, 0.18470090f,
+    0.06741276f, 0.08295544f, 0.84963181f };
+static const float kStockDWGtoAP1[9] = {
+    1.10091538f, 0.00490402f,-0.10581940f,
+   -0.02318102f, 1.30457632f,-0.28139529f,
+   -0.08508715f,-0.12776392f, 1.21285107f };
+
+static inline bool stockActive(const SpeakParams& pr)
+{
+    return (pr.stockMode != 0) && (pr.strength > 0.0f);
+}
+
+static inline void stockToDWG(int cs, float r, float g, float b, float& oR, float& oG, float& oB)
+{
+    if (cs == SPEAK_CS_REC709_G24)  mul3(kStock709toDWG, r, g, b, oR, oG, oB);
+    else if (cs == SPEAK_CS_ACESCCT) mul3(kStockAP1toDWG, r, g, b, oR, oG, oB);
+    else { oR = r; oG = g; oB = b; }
+}
+static inline void stockFromDWG(int cs, float r, float g, float b, float& oR, float& oG, float& oB)
+{
+    if (cs == SPEAK_CS_REC709_G24)  mul3(kStockDWGto709, r, g, b, oR, oG, oB);
+    else if (cs == SPEAK_CS_ACESCCT) mul3(kStockDWGtoAP1, r, g, b, oR, oG, oB);
+    else { oR = r; oG = g; oB = b; }
+}
+
+// Fixer's slot weights (filmemu/lut.py slot_weights, render.cu slot_weights):
+// a C1 partition of unity in push p, |p| clamped to 2; p = 0 is exactly the
+// normal slot.
+static inline void stockSlotWeights(float push, float* w)
+{
+    const float a = push < 0.0f ? -push : push;
+    const float t = (a < 2.0f ? a : 2.0f) * 0.5f;
+    const float s = t * t * (3.0f - 2.0f * t);
+    w[0] = push < 0.0f ? s : 0.0f;
+    w[1] = 1.0f - s;
+    w[2] = push >= 0.0f ? s : 0.0f;
+}
+
+// Tetrahedral sample of one n^3 RGB table (R fastest), coordinates clamped to
+// [0,1] — Fixer's sample_match ordering (render.cu): walk from the base corner
+// along the axes in descending order of their fractions. The clamp is written
+// so a NaN coordinate reads the first node, as fminf/fmaxf do in Fixer's CUDA.
+static inline void stockTetra(const float* t, int n, float cr, float cg, float cb, float* out)
+{
+    const float co[3] = { cr, cg, cb };
+    int c[3];
+    float f[3];
+    for (int k = 0; k < 3; ++k) {
+        const float v = co[k] > 0.0f ? (co[k] < 1.0f ? co[k] : 1.0f) : 0.0f;
+        const float p = v * static_cast<float>(n - 1);
+        int i = static_cast<int>(p);
+        if (i > n - 2) i = n - 2;
+        c[k] = i;
+        f[k] = p - static_cast<float>(i);
+    }
+    int o[3] = { 0, 1, 2 };
+    for (int i = 0; i < 2; ++i)
+        for (int j = i + 1; j < 3; ++j)
+            if (f[o[j]] > f[o[i]]) { const int s = o[i]; o[i] = o[j]; o[j] = s; }
+    int idx = ((c[2] * n + c[1]) * n + c[0]) * 3;
+    float p0 = t[idx + 0], p1 = t[idx + 1], p2 = t[idx + 2];
+    out[0] = p0; out[1] = p1; out[2] = p2;
+    for (int i = 0; i < 3; ++i) {
+        c[o[i]] += 1;
+        idx = ((c[2] * n + c[1]) * n + c[0]) * 3;
+        const float w = f[o[i]];
+        const float q0 = t[idx + 0], q1 = t[idx + 1], q2 = t[idx + 2];
+        out[0] += w * (q0 - p0); out[1] += w * (q1 - p1); out[2] += w * (q2 - p2);
+        p0 = q0; p1 = q1; p2 = q2;
+    }
+}
+
+// The two-stage evaluation: DWG scene linear in (vignetted, re-exposed), DWG
+// display linear out. `lut` is the SpeakStockTables buffer.
+static inline void stockEval(const float* lut, const SpeakParams& pr,
+                             float r, float g, float b, float& oR, float& oG, float& oB)
+{
+    const SpeakProfile& p = pr.profile;
+    const int n = pr.stockLutSize;
+    const int tab = n * n * n * 3;
+    float w[3];
+    stockSlotWeights(pr.stockPush, w);
+    const float cr = diEncode(r), cg = diEncode(g), cb = diEncode(b);
+    float acc[3] = { 0.0f, 0.0f, 0.0f };
+    for (int s = 0; s < 3; ++s) {
+        if (w[s] == 0.0f) continue;
+        float v[3];
+        stockTetra(lut + s * tab, n, cr, cg, cb, v);
+        acc[0] += w[s] * v[0]; acc[1] += w[s] * v[1]; acc[2] += w[s] * v[2];
+    }
+    float q[3];
+    for (int c = 0; c < 3; ++c)
+        q[c] = (acc[c] + pr.stockNegBias + (p.printerMaster + p.printerLights[c]) * kPrinterPt
+                - pr.stockPrintLo) * pr.stockPrintInv;
+    float d[3];
+    stockTetra(lut + 3 * tab, pr.stockPrintSize, q[0], q[1], q[2], d);
+    oR = diDecode(d[0]); oG = diDecode(d[1]); oB = diDecode(d[2]);
+}
+
+// The stock look for one working-space linear value (gamut in, tables, gamut
+// back). Used by the pixel path and the H&D scope alike.
+static inline void stockLook(const float* lut, const SpeakParams& pr,
+                             float r, float g, float b, float& oR, float& oG, float& oB)
+{
+    const int cs = pr.inputColorSpace;
+    float dr, dg, db, fr, fg, fb;
+    stockToDWG(cs, r, g, b, dr, dg, db);
+    stockEval(lut, pr, dr, dg, db, fr, fg, fb);
+    stockFromDWG(cs, fr, fg, fb, oR, oG, oB);
+}
+
+// ---------------------------------------------------------------------------
 // Live H&D curve scope (deterministic — a pure function of the params, so it is
 // parity-trivial). The curves are drawn by evaluating the SAME production
 // hdCurve()/chainDensity() the pixels use, so the plot can never disagree with
@@ -1118,7 +1288,7 @@ static inline void weaveSamplePixel(const float* img, int W, int H,
 static inline void lookLinear(float r, float g, float b,
                               float scatR, float scatG, float scatB,
                               float vgain,
-                              const SpeakParams& pr,
+                              const SpeakParams& pr, const float* stockLut,
                               float& oR, float& oG, float& oB)
 {
     const SpeakProfile& p = pr.profile;
@@ -1127,7 +1297,25 @@ static inline void lookLinear(float r, float g, float b,
     const float lg = vgain * decodeToLinear(cs, g);
     const float lb = vgain * decodeToLinear(cs, b);
     float mr = lr, mg = lg, mb = lb;
-    if ((pr.enableTone != 0) && (pr.strength > 0.0f)) {
+    if (stockActive(pr)) {
+        // STOCK LUT MODE: the baked negative -> print tables take the tone
+        // spine's place (never both — that would apply contrast twice). The
+        // re-exposure goes into the NEGATIVE's input exactly as below, and the
+        // dry side of the strength mix stays lr for the same identity reason.
+        const float s = clampf(pr.strength, 0.0f, 1.0f);
+        const float a = halAmountOf(pr);
+        float er = lr, eg = lg, eb = lb;
+        if (a > 0.0f) {
+            er = lr + a * kHalWeight[0] * scatR;
+            eg = lg + a * kHalWeight[1] * scatG;
+            eb = lb + a * kHalWeight[2] * scatB;
+        }
+        float tr, tg, tb;
+        stockLook(stockLut, pr, er, eg, eb, tr, tg, tb);
+        mr = lerpf(lr, tr, s);
+        mg = lerpf(lg, tg, s);
+        mb = lerpf(lb, tb, s);
+    } else if ((pr.enableTone != 0) && (pr.strength > 0.0f)) {
         const float s = clampf(pr.strength, 0.0f, 1.0f);
         const float a = halAmountOf(pr);
         // RE-EXPOSURE: the scattered light adds to the scene light ENTERING the
@@ -1192,7 +1380,7 @@ static inline float pixelStops(int cs, float r, float g, float b)
 // would draw highlight columns taller and shadow floors deeper than the
 // pixels the user is looking at.
 inline void computeStats(const float* src, const float* scat, const float* bscat,
-                         int W, int H, const SpeakParams& pr, uint32_t* stats)
+                         int W, int H, const SpeakParams& pr, const float* stockLut, uint32_t* stats)
 {
     for (int i = 0; i < SPEAK_STATS_UINTS; ++i) stats[i] = 0u;
     if (pr.scopeHD == 0 && pr.scopeDensity == 0) return;   // only measured when shown
@@ -1208,7 +1396,7 @@ inline void computeStats(const float* src, const float* scat, const float* bscat
                 lookLinear(src[i], src[i + 1], src[i + 2],
                            scat ? scat[j + 0] : 0.0f, scat ? scat[j + 1] : 0.0f,
                            scat ? scat[j + 2] : 0.0f,
-                           vignGain(x, y, W, H, pr), pr, mr, mg, mb);
+                           vignGain(x, y, W, H, pr), pr, stockLut, mr, mg, mb);
                 // Grain and bloom are part of the result, so the parade must
                 // measure them — the same L3 rule the halation scatter
                 // established (G17). The matte value comes from the SAME input
@@ -1248,11 +1436,19 @@ inline void computeStats(const float* src, const float* scat, const float* bscat
 // once Light is on. The two scopes that DO see halation are the Status-M density
 // parade (which measures the halated result — G17) and the isolated-scatter
 // view. Do not restore an "it can never disagree with the pixels" claim here.
-static inline float scopeYStops(float inStops, int ch, const SpeakParams& pr)
+static inline float scopeYStops(float inStops, int ch, const SpeakParams& pr, const float* stockLut)
 {
     const float lin = k18Gray * std::exp2(inStops);
     float outLin = lin;
-    if ((pr.enableTone != 0) && (pr.strength > 0.0f)) {
+    if (stockActive(pr)) {
+        // Stock LUT mode: the curve is the tables' response to a NEUTRAL
+        // input of this exposure (per channel), through the same stockLook
+        // the pixels use.
+        const float s = clampf(pr.strength, 0.0f, 1.0f);
+        float o[3];
+        stockLook(stockLut, pr, lin, lin, lin, o[0], o[1], o[2]);
+        outLin = lerpf(lin, o[ch], s);
+    } else if ((pr.enableTone != 0) && (pr.strength > 0.0f)) {
         const float s = clampf(pr.strength, 0.0f, 1.0f);
         outLin = lerpf(lin, toneChannel(lin, ch, pr.profile), s);
     }
@@ -1261,7 +1457,7 @@ static inline float scopeYStops(float inStops, int ch, const SpeakParams& pr)
 
 // Returns true and writes an (r,g,b) display-space color if (x,y) is a scope
 // pixel. `out*` are only touched when it returns true.
-static inline bool hdScopePixel(int x, int y, int W, int H, const SpeakParams& pr,
+static inline bool hdScopePixel(int x, int y, int W, int H, const SpeakParams& pr, const float* stockLut,
                                 const uint32_t* stats,
                                 float& outR, float& outG, float& outB)
 {
@@ -1313,8 +1509,8 @@ static inline bool hdScopePixel(int x, int y, int W, int H, const SpeakParams& p
     for (int ch = 0; ch < 3; ++ch) {
         const float inS  = -6.0f + 12.0f * (static_cast<float>(gx)     / (plotW - 1));
         const float inS2 = -6.0f + 12.0f * (static_cast<float>(gx + 1) / (plotW - 1));
-        float y0 = scopeYStops(inS,  ch, pr);
-        float y1 = scopeYStops(inS2, ch, pr);
+        float y0 = scopeYStops(inS,  ch, pr, stockLut);
+        float y1 = scopeYStops(inS2, ch, pr, stockLut);
         if (y0 > y1) { const float t = y0; y0 = y1; y1 = t; }
         const float lo = y1 < y0 ? y1 : y0, hi = y1 > y0 ? y1 : y0;
         if (rowStops <= hi + 0.09f && rowStops >= lo - 0.09f) {
@@ -1671,12 +1867,14 @@ static inline void processPixel(float r, float g, float b, float srcA,
                                 float bloomR, float bloomG, float bloomB,
                                 int x, int y, int W, int H,
                                 const SpeakParams& pr, const uint32_t* stats,
+                                const float* stockLut,
                                 int drawScopes,
                                 float& outR, float& outG, float& outB)
 {
     const SpeakProfile& p = pr.profile;
     const int cs = pr.inputColorSpace;
     const bool toneOn  = (pr.enableTone != 0) && (pr.strength > 0.0f);
+    const bool stockOn = stockActive(pr);
     const bool dyeOn   = (pr.enableDye != 0) && dyeActive(p);
     const bool splitOn = (pr.enableSplit != 0) && splitActive(p);
     const bool grainOn = grainActive(pr);
@@ -1684,17 +1882,17 @@ static inline void processPixel(float r, float g, float b, float srcA,
     const bool vignOn  = vignActive(pr);
     const bool bake    = (pr.outputMode == SPEAK_OUT_BAKE_REC709);
 
-    if (!toneOn && !dyeOn && !splitOn && !grainOn && !bloomOn && !vignOn && !bake) {
+    if (!toneOn && !stockOn && !dyeOn && !splitOn && !grainOn && !bloomOn && !vignOn && !bake) {
         // Working space + no look: bit-exact pass-through (identity). Scopes
         // may still overwrite below. Halation cannot reach here: halActive()
-        // requires toneOn, so this branch already excludes it.
+        // requires toneOn or stockOn, so this branch already excludes it.
         outR = r; outG = g; outB = b;
     } else {
         // The look in working-space linear (halation + tone spine + subtractive
         // color + grain + bloom) — the SAME functions the density scope measures.
         float mr, mg, mb;
         lookLinear(r, g, b, scatR, scatG, scatB, vignGain(x, y, W, H, pr),
-                   pr, mr, mg, mb);
+                   pr, stockLut, mr, mg, mb);
         applyGrain(mr, mg, mb, srcA, x, y, H, pr);
         bloomApplyPixel(mr, mg, mb, bloomR, bloomG, bloomB, pr);
         if (bake) {
@@ -1733,7 +1931,7 @@ static inline void processPixel(float r, float g, float b, float srcA,
     // a small addition everywhere except beside a real highlight.
     if (pr.viewMode == SPEAK_VIEW_SCATTER) {
         const float a = halAmountOf(pr);
-        const float on = ((pr.enableTone != 0) && (pr.strength > 0.0f)) ? 1.0f : 0.0f;
+        const float on = (toneOn || stockOn) ? 1.0f : 0.0f;
         float sr = on * a * kHalWeight[0] * scatR;
         float sg = on * a * kHalWeight[1] * scatG;
         float sb = on * a * kHalWeight[2] * scatB;
@@ -1762,7 +1960,7 @@ static inline void processPixel(float r, float g, float b, float srcA,
     if (pr.viewMode == SPEAK_VIEW_GRAIN) {
         float pr0, pg0, pb0, pr1, pg1, pb1;
         lookLinear(r, g, b, scatR, scatG, scatB, vignGain(x, y, W, H, pr),
-                   pr, pr0, pg0, pb0);
+                   pr, stockLut, pr0, pg0, pb0);
         pr1 = pr0; pg1 = pg0; pb1 = pb0;
         applyGrain(pr1, pg1, pb1, srcA, x, y, H, pr);
         float gr = k18Gray + (pr1 - pr0);
@@ -1796,7 +1994,7 @@ static inline void processPixel(float r, float g, float b, float srcA,
     if (pr.viewMode == SPEAK_VIEW_BLOOM) {
         float lr0, lg0, lb0, lr1, lg1, lb1;
         lookLinear(r, g, b, scatR, scatG, scatB, vignGain(x, y, W, H, pr),
-                   pr, lr0, lg0, lb0);
+                   pr, stockLut, lr0, lg0, lb0);
         applyGrain(lr0, lg0, lb0, srcA, x, y, H, pr);
         lr1 = lr0; lg1 = lg0; lb1 = lb0;
         bloomApplyPixel(lr1, lg1, lb1, bloomR, bloomG, bloomB, pr);
@@ -1835,7 +2033,7 @@ static inline void processPixel(float r, float g, float b, float srcA,
     // not weave.
     if (drawScopes != 0) {
         float sr, sg, sb;
-        if (hdScopePixel(x, y, W, H, pr, stats, sr, sg, sb)) { outR = sr; outG = sg; outB = sb; }
+        if (hdScopePixel(x, y, W, H, pr, stockLut, stats, sr, sg, sb)) { outR = sr; outG = sg; outB = sb; }
         if (densityScopePixel(x, y, W, H, pr, stats, sr, sg, sb)) { outR = sr; outG = sg; outB = sb; }
         if (statusStripPixel(x, y, W, H, pr, sr, sg, sb)) { outR = sr; outG = sg; outB = sb; }
     }
@@ -1972,7 +2170,10 @@ inline void buildBloomScatter(const float* lookBuf, int W, int H, const SpeakPar
         scat[k] = (arena[k] + veil * meanC[k % 3]) * inv;
 }
 
-inline void speakFrame(const float* src, int W, int H, const SpeakParams& pr, float* dst)
+// `stockLut` is the loaded stock's SpeakStockTables buffer; it is read only
+// in Stock LUT mode (stockMode != 0) and may be null otherwise.
+inline void speakFrame(const float* src, int W, int H, const SpeakParams& pr, float* dst,
+                       const float* stockLut = nullptr)
 {
     // Heap, not stack: SPEAK_STATS_UINTS is 36994 uints = ~148 KB, which is at
     // or past the default stack limit on some hosts' worker threads.
@@ -2003,7 +2204,7 @@ inline void speakFrame(const float* src, int W, int H, const SpeakParams& pr, fl
                 lookLinear(src[i + 0], src[i + 1], src[i + 2],
                            sc ? sc[j + 0] : 0.0f, sc ? sc[j + 1] : 0.0f,
                            sc ? sc[j + 2] : 0.0f,
-                           vignGain(x, y, W, H, pr), pr, lr, lg, lb);
+                           vignGain(x, y, W, H, pr), pr, stockLut, lr, lg, lb);
                 applyGrain(lr, lg, lb, src[i + 3], x, y, H, pr);
                 lookBuf[j + 0] = lr; lookBuf[j + 1] = lg; lookBuf[j + 2] = lb;
             }
@@ -2020,7 +2221,7 @@ inline void speakFrame(const float* src, int W, int H, const SpeakParams& pr, fl
     // column bucket on 16:9 and can reach ~1.02 buckets on a portrait
     // frame's worst wander — visible never, arguable once. Stated, not
     // hidden.
-    computeStats(src, sc, bs, W, H, pr, stats.data());   // measure the frame, then render
+    computeStats(src, sc, bs, W, H, pr, stockLut, stats.data());   // measure the frame, then render
     const bool weave = weaveActive(pr);
     const int drawScopes = weave ? 0 : 1;
     for (int y = 0; y < H; ++y) {
@@ -2031,7 +2232,7 @@ inline void speakFrame(const float* src, int W, int H, const SpeakParams& pr, fl
             processPixel(src[i + 0], src[i + 1], src[i + 2], src[i + 3],
                          sc ? sc[j + 0] : 0.0f, sc ? sc[j + 1] : 0.0f, sc ? sc[j + 2] : 0.0f,
                          bs ? bs[j + 0] : 0.0f, bs ? bs[j + 1] : 0.0f, bs ? bs[j + 2] : 0.0f,
-                         x, y, W, H, pr, stats.data(), drawScopes, oR, oG, oB);
+                         x, y, W, H, pr, stats.data(), stockLut, drawScopes, oR, oG, oB);
             dst[i + 0] = oR;
             dst[i + 1] = oG;
             dst[i + 2] = oB;
@@ -2057,7 +2258,7 @@ inline void speakFrame(const float* src, int W, int H, const SpeakParams& pr, fl
                 for (int x = 0; x < W; ++x) {
                     const size_t i = (static_cast<size_t>(y) * W + x) * 4;
                     float sr, sg, sb;
-                    if (hdScopePixel(x, y, W, H, pr, stats.data(), sr, sg, sb)) {
+                    if (hdScopePixel(x, y, W, H, pr, stockLut, stats.data(), sr, sg, sb)) {
                         dst[i + 0] = sr; dst[i + 1] = sg; dst[i + 2] = sb;
                     }
                     if (densityScopePixel(x, y, W, H, pr, stats.data(), sr, sg, sb)) {

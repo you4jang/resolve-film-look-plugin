@@ -1,0 +1,202 @@
+{
+  "reference": "Fixer filmemu pipeline.render, 65^3 float32 two-stage LUTs, trilinear",
+  "fixer_options": {
+    "grey_balance": "off",
+    "lab_scan_look": "off"
+  },
+  "in_space": "dwg_linear",
+  "out_space": "dwg_linear",
+  "seed": 20261129,
+  "inputs": {
+    "ramp_stops": [
+      -8.0,
+      8.0,
+      0.5
+    ],
+    "colorchecker24": 24,
+    "random": 200,
+    "total": 257
+  },
+  "conditions": [
+    {
+      "stock": "kodak-vision3-50d",
+      "push": 0.0,
+      "printer_points": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "stock": "kodak-vision3-250d",
+      "push": 0.0,
+      "printer_points": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "stock": "kodak-vision3-200t",
+      "push": 0.0,
+      "printer_points": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "stock": "kodak-vision3-500t",
+      "push": 0.0,
+      "printer_points": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "stock": "kodak-vision3-500t",
+      "push": 1.0,
+      "printer_points": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "stock": "kodak-vision3-500t",
+      "push": -1.0,
+      "printer_points": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "stock": "kodak-vision3-500t",
+      "push": 0.0,
+      "printer_points": [
+        4.0,
+        -4.0,
+        4.0
+      ]
+    },
+    {
+      "stock": "kodak-vision3-500t",
+      "push": 0.0,
+      "printer_points": [
+        -4.0,
+        4.0,
+        -4.0
+      ]
+    },
+    {
+      "stock": "fuji-eterna-vivid500",
+      "push": 0.0,
+      "printer_points": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "stock": "kodak-portra160",
+      "push": 0.0,
+      "printer_points": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "stock": "kodak-portra400",
+      "push": 0.0,
+      "printer_points": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "stock": "kodak-portra400",
+      "push": 1.0,
+      "printer_points": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "stock": "kodak-portra400",
+      "push": -1.0,
+      "printer_points": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "stock": "kodak-portra400",
+      "push": 0.0,
+      "printer_points": [
+        4.0,
+        -4.0,
+        4.0
+      ]
+    },
+    {
+      "stock": "kodak-portra400",
+      "push": 0.0,
+      "printer_points": [
+        -4.0,
+        4.0,
+        -4.0
+      ]
+    },
+    {
+      "stock": "kodak-portra800",
+      "push": 0.0,
+      "printer_points": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "stock": "kodak-gold200",
+      "push": 0.0,
+      "printer_points": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "stock": "kodak-ektar100",
+      "push": 0.0,
+      "printer_points": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "stock": "kodak-ektachrome-e100",
+      "push": 0.0,
+      "printer_points": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "stock": "kodak-trix400",
+      "push": 0.0,
+      "printer_points": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  ]
+}

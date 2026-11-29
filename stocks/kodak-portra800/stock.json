@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "id": "kodak-portra800",
+  "label": "Kodak Portra 800",
+  "kind": "negative",
+  "print": "kodak-endura",
+  "print_lo": -4.426465205140122,
+  "print_hi": 1.573534794859878,
+  "lut_size": 33,
+  "lut_dtype": "float16",
+  "lut_byte_order": "little",
+  "lut_axis_order": "r_fastest",
+  "lut_channels": 3,
+  "lut_value": "print_log_exposure",
+  "value_bias": -1.426465205140122,
+  "lut_input": "dwg_di",
+  "slots": {
+    "under": "neg_under.bin",
+    "normal": "neg_normal.bin",
+    "over": "neg_over.bin"
+  },
+  "slot_contrast": {
+    "under": 0.85,
+    "normal": 1.0,
+    "over": 1.15
+  },
+  "push_range": [
+    -2.0,
+    2.0
+  ],
+  "printer_lights": "rgb",
+  "data_source": "approximate digitization of manufacturer technical data (Kodak Alaris technical data E-4040 (February 2016, revised 2-16), curves read from the PDF's vector paths (pages 4 and 5); Print Grain Index from page 3) and Kodak technical data E-4042 (July 2008), curves read from the PDF's vector paths (page 5); not supplied or endorsed by the manufacturers",
+  "granularity": {
+    "status": "estimated",
+    "rms_x1000": 8.84,
+    "metric": "diffuse RMS granularity x 1000, green layer at 18% grey (48 um aperture)",
+    "basis": "ISO-based estimate: rms = 1.7597 * ISO^0.2414, a power law fitted to the measured Kodak Vision3 values above; ISO 800. The data sheet publishes no RMS granularity.",
+    "print_grain_index": {
+      "note": "Kodak Print Grain Index (diffuse printing, 14 in viewing distance); RMS granularity not published",
+      "table": [
+        {
+          "negative_size": "24 x 36 mm (135)",
+          "print_size_in": "4 x 6",
+          "magnification": 4.4,
+          "print_grain_index": 48
+        },
+        {
+          "negative_size": "24 x 36 mm (135)",
+          "print_size_in": "8 x 10",
+          "magnification": 8.8,
+          "print_grain_index": 70
+        },
+        {
+          "negative_size": "24 x 36 mm (135)",
+          "print_size_in": "16 x 20",
+          "magnification": 17.8,
+          "print_grain_index": 99
+        },
+        {
+          "negative_size": "6 x 6 cm (120)",
+          "print_size_in": "4 x 6",
+          "magnification": 2.6,
+          "print_grain_index": 36
+        },
+        {
+          "negative_size": "6 x 6 cm (120)",
+          "print_size_in": "8 x 10",
+          "magnification": 4.4,
+          "print_grain_index": 48
+        },
+        {
+          "negative_size": "6 x 6 cm (120)",
+          "print_size_in": "16 x 20",
+          "magnification": 8.8,
+          "print_grain_index": 70
+        }
+      ]
+    }
+  },
+  "fixer": {
+    "profile": "kodak-portra800-endura",
+    "grey_balance": "off",
+    "lab_scan_look": "off"
+  }
+}

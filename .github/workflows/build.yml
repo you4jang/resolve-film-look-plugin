@@ -25,6 +25,8 @@ jobs:
           ./test_speak_split
           c++ -O2 -std=c++14 -I../plugin proto_halation.cpp -o proto_halation
           ./proto_halation
+          c++ -O2 -std=c++14 -I../plugin test_stock.cpp -o test_stock
+          ./test_stock
           c++ -O2 -std=c++14 -I../plugin test_speak_metal.mm ../plugin/SpeakMetalKernel.mm \
               -framework Metal -framework Foundation -o test_speak_metal
           ./test_speak_metal
@@ -94,6 +96,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item build/Release/KeeKeeResolverFilmLook.ofx $stage/
           Copy-Item plugin/Info.plist stage/KeeKeeResolverFilmLook.ofx.bundle/Contents/
+          New-Item -ItemType Directory -Force -Path stage/KeeKeeResolverFilmLook.ofx.bundle/Contents/Resources | Out-Null
+          Copy-Item -Recurse stocks, prints stage/KeeKeeResolverFilmLook.ofx.bundle/Contents/Resources/
           Copy-Item "installer/Install KeeKee Resolver Film Look (Windows).bat" stage/
           Copy-Item installer/INSTALL-WINDOWS.txt stage/
           Copy-Item LICENSE stage/

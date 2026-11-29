@@ -4,7 +4,10 @@
 #   cmake -B build -A x64 -DCMAKE_TOOLCHAIN_FILE=<vcpkg>/scripts/buildsystems/vcpkg.cmake
 #   cmake --build build --config Release
 #
-# Produces build/Release/KeeKeeResolverFilmLook.ofx (OpenCL render path).
+# Produces build/Release/KeeKeeResolverFilmLook.ofx (OpenCL render path) and a
+# ready bundle, build/KeeKeeResolverFilmLook.ofx.bundle, with the binary in
+# Contents/Win64 and the baked stock tables in Contents/Resources/{stocks,prints}
+# (the plugin reads them from there at render time).
 
 cmake_minimum_required(VERSION 3.20)
 project(KeeKeeResolverFilmLook LANGUAGES CXX)
@@ -37,3 +40,13 @@ if (MSVC)
     target_compile_definitions(KeeKeeResolverFilmLook PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
     target_compile_options(KeeKeeResolverFilmLook PRIVATE /O2 /EHsc)
 endif()
+
+set(KEEKEE_BUNDLE_CONTENTS ${CMAKE_BINARY_DIR}/KeeKeeResolverFilmLook.ofx.bundle/Contents)
+add_custom_command(TARGET KeeKeeResolverFilmLook POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${KEEKEE_BUNDLE_CONTENTS}/Win64
+    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:KeeKeeResolverFilmLook> ${KEEKEE_BUNDLE_CONTENTS}/Win64/
+    COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/plugin/Info.plist ${KEEKEE_BUNDLE_CONTENTS}/
+    COMMAND ${CMAKE_COMMAND} -E remove_directory ${KEEKEE_BUNDLE_CONTENTS}/Resources
+    COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/stocks ${KEEKEE_BUNDLE_CONTENTS}/Resources/stocks
+    COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/prints ${KEEKEE_BUNDLE_CONTENTS}/Resources/prints
+    COMMENT "Assembling KeeKeeResolverFilmLook.ofx.bundle with the stock tables")

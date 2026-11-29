@@ -16,6 +16,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <map>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -25,6 +28,7 @@
 
 #include "SpeakParams.h"
 #include "speak_core.h"
+#include "speak_stock.h"
 
 #define kSpeakName "KeeKee Resolver Film Look"
 #define kSpeakGrouping "KeeKee"
@@ -39,7 +43,11 @@
     "colour and split toning, optical halation / bloom / veil / vignette, " \
     "density-domain grain with Roughness / Softness shaping (Film Gauge presets " \
     "set grain amount, grain size and halation radius together), " \
-    "and a deterministic gate weave. Every claim is shown on screen — the H&D and " \
+    "and a deterministic gate weave. Film Stock switches the tone stage to baked "\
+    "two-stage tables for 12 reference stocks (negative with push/pull, printer "\
+    "lights, print), from AllastorV/Fixer's datasheet-based spectral model "\
+    "(Apache 2.0); these are approximate emulations, not supplied or endorsed by "\
+    "Kodak, Fujifilm or Ilford. Every claim is shown on screen — the H&D and " \
     "density scopes, the isolated Grain / Halation / Bloom views, and an optional " \
     "status strip that says what the grain matte is doing right now.\n\n" \
     "For the Hush handoff: set Matte Source to Key input and wire Hush's blue key " \
@@ -61,10 +69,39 @@
 
 #ifdef __APPLE__
 extern void RunMetalSpeak(void* p_CmdQ, int p_Width, int p_Height,
-                          const SpeakParams& p_Params, const float* p_Src, float* p_Dst);
+                          const SpeakParams& p_Params, const float* p_Src, float* p_Dst,
+                          const SpeakStockTables* p_Stock);
 #endif
 extern void RunOpenCLSpeak(void* p_CmdQ, int p_Width, int p_Height,
-                           const SpeakParams& p_Params, const float* p_Src, float* p_Dst);
+                           const SpeakParams& p_Params, const float* p_Src, float* p_Dst,
+                           const SpeakStockTables* p_Stock);
+
+////////////////////////////////////////////////////////////////////////////////
+// Stock tables (M2). The bundle directory comes from the host at describe time
+// (kOfxPluginPropFilePath); each stock is read from Contents/Resources once per
+// process, on first use, and kept — so a render never re-reads a file, and the
+// GPU backends key their device copies on the stable table id. A stock that
+// cannot be read fails the render with a message; nothing is substituted.
+////////////////////////////////////////////////////////////////////////////////
+
+static std::string s_bundlePath;
+static std::mutex s_stockMutex;
+static std::map<int, std::unique_ptr<speakstock::Tables> > s_stockTables;
+
+static const speakstock::Tables* acquireStock(int index, std::string& err)
+{
+    std::lock_guard<std::mutex> lock(s_stockMutex);
+    std::unique_ptr<speakstock::Tables>& slot = s_stockTables[index];
+    if (slot) return slot.get();
+    if (s_bundlePath.empty()) {
+        err = "the host did not report the plugin bundle path (kOfxPluginPropFilePath)";
+        return nullptr;
+    }
+    std::unique_ptr<speakstock::Tables> t(new speakstock::Tables());
+    if (!speakstock::loadStock(s_bundlePath + "/Contents/Resources", index, *t, err)) return nullptr;
+    slot = std::move(t);
+    return slot.get();
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 // Processor
@@ -85,6 +122,7 @@ public:
         return _srcOverride ? _srcOverride : static_cast<const float*>(_srcImg->getPixelData());
     }
     void setParams(const SpeakParams& p) { _params = p; }
+    void setStock(const SpeakStockTables& t) { _stock = t; }
 
     virtual void processImagesMetal()
     {
@@ -92,7 +130,7 @@ public:
         const OfxRectI& b = _srcImg->getBounds();
         RunMetalSpeak(_pMetalCmdQ, b.x2 - b.x1, b.y2 - b.y1, _params,
                       srcData(),
-                      static_cast<float*>(_dstImg->getPixelData()));
+                      static_cast<float*>(_dstImg->getPixelData()), &_stock);
 #endif
     }
 
@@ -101,7 +139,7 @@ public:
         const OfxRectI& b = _srcImg->getBounds();
         RunOpenCLSpeak(_pOpenCLCmdQ, b.x2 - b.x1, b.y2 - b.y1, _params,
                        srcData(),
-                       static_cast<float*>(_dstImg->getPixelData()));
+                       static_cast<float*>(_dstImg->getPixelData()), &_stock);
     }
 
     virtual void multiThreadProcessImages(OfxRectI) {}   // CPU handled whole-frame
@@ -110,6 +148,7 @@ private:
     OFX::Image* _srcImg = nullptr;
     const float* _srcOverride = nullptr;
     SpeakParams _params = {};
+    SpeakStockTables _stock = { nullptr, 0, -1 };
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -128,6 +167,8 @@ public:
         m_InputCS       = fetchChoiceParam("inputColorSpace");
         m_OutputMode    = fetchChoiceParam("outputMode");
         m_StockPreset   = fetchChoiceParam("stockPreset");
+        m_FilmStock     = fetchChoiceParam("filmStock");
+        m_PushPull      = fetchDoubleParam("pushPull");
         m_FormatPreset  = fetchChoiceParam("formatPreset");
         m_EnableTone    = fetchBooleanParam("enableTone");
         m_Strength      = fetchDoubleParam("strength");
@@ -203,7 +244,8 @@ public:
         // when the node is bit-exact identity there is nothing to report, and
         // "identity at default" stays a true claim.
         if (effectiveMatteSource(t) != SPEAK_MATTE_OFF) return false;
-        const bool toneOn = m_EnableTone->getValueAtTime(t) && (m_Strength->getValueAtTime(t) > 0.0);
+        int fs = 0; m_FilmStock->getValueAtTime(t, fs);
+        const bool toneOn = (m_EnableTone->getValueAtTime(t) || fs != 0) && (m_Strength->getValueAtTime(t) > 0.0);
         const bool dyeOn  = m_EnableDye->getValueAtTime(t) &&
                             (m_SubSat->getValueAtTime(t) > 0.0 || m_DyeCoupler->getValueAtTime(t) > 0.0);
         const bool splitOn = m_EnableSplit->getValueAtTime(t) &&
@@ -268,7 +310,8 @@ public:
         }
         if (p_ParamName == "enableTone" || p_ParamName == "enableDye" ||
             p_ParamName == "enableSplit" || p_ParamName == "enableOptics" ||
-            p_ParamName == "enableGrain" || p_ParamName == "matteSource") updateEnabledness();
+            p_ParamName == "enableGrain" || p_ParamName == "matteSource" ||
+            p_ParamName == "filmStock") updateEnabledness();
     }
 
 private:
@@ -290,19 +333,33 @@ private:
     }
     void updateEnabledness()
     {
-        const bool on = m_EnableTone->getValue();
+        // Film Stock (M2): Parametric keeps every M1 rule below; a stock
+        // replaces the spine, so the spine's own controls grey out, Push/Pull
+        // wakes up, and the printer lights follow the stock's print stage
+        // (reversal: none; black and white: Master only — Fixer's B&W print
+        // reads one channel, so R/G/B would just be a second Master).
+        int fs = 0; m_FilmStock->getValue(fs);
+        const bool lut = fs != 0;
+        const int kind = lut ? speakstock::kStocks[fs - 1].kind : speakstock::kKindNegative;
+        const bool on = lut || m_EnableTone->getValue();
+        const bool spine = !lut && m_EnableTone->getValue();
         // Strength is the global look mix and the NEW optics (bloom, vignette,
         // weave) ride it even with Film Tone off — greying it under tone-off
         // would strand controls that genuinely respond to it (review finding).
         const bool opticsMix = m_EnableOptics->getValue();
         m_Strength->setEnabled(on || opticsMix);
-        m_Contrast->setEnabled(on);
-        m_PrintShoulder->setEnabled(on);
-        m_Toe->setEnabled(on);
-        m_PrinterR->setEnabled(on);
-        m_PrinterG->setEnabled(on);
-        m_PrinterB->setEnabled(on);
-        m_PrinterMaster->setEnabled(on);
+        m_EnableTone->setEnabled(!lut);
+        m_StockPreset->setEnabled(spine);
+        m_Contrast->setEnabled(spine);
+        m_PrintShoulder->setEnabled(spine);
+        m_Toe->setEnabled(spine);
+        m_PushPull->setEnabled(lut);
+        const bool rgb = lut ? (kind == speakstock::kKindNegative) : on;
+        const bool master = lut ? (kind != speakstock::kKindReversal) : on;
+        m_PrinterR->setEnabled(rgb);
+        m_PrinterG->setEnabled(rgb);
+        m_PrinterB->setEnabled(rgb);
+        m_PrinterMaster->setEnabled(master);
         const bool dye = m_EnableDye->getValue();
         m_SubSat->setEnabled(dye);
         m_DyeCoupler->setEnabled(dye);
@@ -324,7 +381,7 @@ private:
         // they follow enableOptics alone — greying them under tone-off would
         // disable controls that genuinely work.
         const bool optics = m_EnableOptics->getValue();
-        const bool op = optics && m_EnableTone->getValue();
+        const bool op = optics && on;
         m_HalAmount->setEnabled(op); m_HalRadius->setEnabled(op); m_HalThresh->setEnabled(op);
         m_BloomAmount->setEnabled(optics); m_BloomRadius->setEnabled(optics);
         m_BloomVeil->setEnabled(optics);
@@ -432,6 +489,21 @@ private:
         prof.weaveAmount   = static_cast<float>(m_WeaveAmount->getValueAtTime(t));
         prof.weaveSpeed    = static_cast<float>(m_WeaveSpeed->getValueAtTime(t));
 
+        // Film Stock (M2): choice 0 is Parametric (stockMode 0, the fields
+        // above untouched); k > 0 selects speakstock::kStocks[k - 1]. The table
+        // geometry is filled in setupAndProcess once the tables are loaded.
+        int fs = 0;
+        m_FilmStock->getValueAtTime(t, fs);
+        if (fs != 0) {
+            p.stockMode = SPEAK_STOCKMODE_LUT;
+            p.stockPush = static_cast<float>(m_PushPull->getValueAtTime(t));
+            const int kind = speakstock::kStocks[fs - 1].kind;
+            if (kind != speakstock::kKindNegative) {
+                prof.printerLights[0] = prof.printerLights[1] = prof.printerLights[2] = 0.0f;
+                if (kind == speakstock::kKindReversal) prof.printerMaster = 0.0f;
+            }
+        }
+
         p.profile = prof;
         return p;
     }
@@ -447,6 +519,28 @@ private:
             OFX::throwSuiteStatusException(kOfxStatErrValue);
 
         SpeakParams params = gatherParams(t);
+
+        // Stock tables: loaded once per process, failure is a render failure
+        // with the reason on screen — never a silent Parametric render.
+        SpeakStockTables stock = { nullptr, 0, -1 };
+        if (params.stockMode != 0) {
+            int fs = 0;
+            m_FilmStock->getValueAtTime(t, fs);
+            std::string err;
+            const speakstock::Tables* tab = acquireStock(fs - 1, err);
+            if (!tab) {
+                setPersistentMessage(OFX::Message::eMessageError, "",
+                                     std::string("Film Stock \"") + speakstock::kStocks[fs - 1].label +
+                                     "\" could not be loaded: " + err);
+                m_StockMessage = true;
+                OFX::throwSuiteStatusException(kOfxStatFailed);
+            }
+            tab->applyTo(params);
+            stock.data = tab->data.data();
+            stock.floats = static_cast<long long>(tab->data.size());
+            stock.id = fs - 1;
+        }
+        if (m_StockMessage) { clearPersistentMessage(); m_StockMessage = false; }
 
         // The matte source, resolved (SPEC-1.0 §1). KEY packs the mask clip
         // into a contiguous src copy's ALPHA — the exact channel the kernels
@@ -496,9 +590,10 @@ private:
             proc.setGPURenderArgs(p_Args);
             proc.setRenderWindow(p_Args.renderWindow);
             proc.setParams(params);
+            proc.setStock(stock);
             proc.process();
         } else {
-            renderCPU(src.get(), dst.get(), params, injected ? srcCopy.data() : nullptr);
+            renderCPU(src.get(), dst.get(), params, stock.data, injected ? srcCopy.data() : nullptr);
         }
     }
 
@@ -535,16 +630,18 @@ private:
                                      bool keyConnected, bool legacy, float mean)
     {
         const SpeakProfile& pf = p.profile;
-        const bool toneOn  = p.enableTone != 0 && p.strength > 0.0f;
+        const bool toneOn  = p.enableTone != 0 && p.strength > 0.0f && p.stockMode == 0;
+        const bool stockOn = speakcore::stockActive(p);
         const bool dyeOn   = p.enableDye != 0 && speakcore::dyeActive(pf);
         const bool splitOn = p.enableSplit != 0 && speakcore::splitActive(pf);
         const bool grainOn = speakcore::grainActive(p);
         const bool lightOn = p.enableOptics != 0 && p.strength > 0.0f &&
                              (pf.bloomAmount > 0.0f || pf.vignAmount > 0.0f ||
                               pf.weaveAmount > 0.0f ||
-                              (toneOn && pf.halAmount > 0.0f));
+                              ((toneOn || stockOn) && pf.halAmount > 0.0f));
         std::string s;
         if (toneOn)  s += "2\x02tone ";
+        if (stockOn) s += "2\x02stock ";
         if (dyeOn)   s += "3\x02" "dye ";
         if (splitOn) s += "4\x02split ";
         if (lightOn) s += "5\x02light ";
@@ -611,7 +708,7 @@ private:
     // and the GPU ports are verified against, so the scope's measurement pass
     // is never duplicated. The GPU paths take Resolve's contiguous buffers.
     void renderCPU(OFX::Image* src, OFX::Image* dst, const SpeakParams& params,
-                   const float* srcOverride = nullptr)
+                   const float* stockLut, const float* srcOverride = nullptr)
     {
         const OfxRectI b = src->getBounds();
         const int W = b.x2 - b.x1, H = b.y2 - b.y1;
@@ -629,7 +726,7 @@ private:
                     d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; d[3] = s[3];
                 }
         }
-        speakcore::speakFrame(in.data(), W, H, params, out.data());
+        speakcore::speakFrame(in.data(), W, H, params, out.data(), stockLut);
         for (int y = 0; y < H; ++y)
             for (int x = 0; x < W; ++x) {
                 float* dp = static_cast<float*>(dst->getPixelAddress(b.x1 + x, b.y1 + y));
@@ -645,6 +742,9 @@ private:
     OFX::ChoiceParam*  m_InputCS;
     OFX::ChoiceParam*  m_OutputMode;
     OFX::ChoiceParam*  m_StockPreset;
+    OFX::ChoiceParam*  m_FilmStock;
+    OFX::DoubleParam*  m_PushPull;
+    bool               m_StockMessage = false;   // a load-failure message is showing
     OFX::ChoiceParam*  m_FormatPreset;
     OFX::BooleanParam* m_EnableTone;
     OFX::DoubleParam*  m_Strength;
@@ -722,6 +822,8 @@ void SpeakPluginFactory::describe(OFX::ImageEffectDescriptor& p_Desc)
     p_Desc.setSupportsMultipleClipPARs(kSupportsMultipleClipPARs);
 
     p_Desc.setSupportsOpenCLRender(true);
+    // The bundle directory, where the stock tables live (Contents/Resources).
+    s_bundlePath = p_Desc.getPropertySet().propGetString(kOfxPluginPropFilePath, false);
 #ifdef __APPLE__
     p_Desc.setSupportsMetalRender(true);
 #endif
@@ -827,10 +929,40 @@ void SpeakPluginFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, O
     grpTone->setLabels("2 \xC2\xB7 Film Tone", "2 \xC2\xB7 Film Tone", "2 \xC2\xB7 Tone");
     grpTone->setOpen(true);
     grpTone->setHint("The density spine: a negative and print characteristic curve with "
-                     "printer-light color timing. Tick Scope: H&D Curves to watch it.");
+                     "printer-light color timing — either Speak's parametric curves or a "
+                     "baked film stock (Film Stock). Tick Scope: H&D Curves to watch it.");
 
+    {
+        OFX::ChoiceParamDescriptor* c = p_Desc.defineChoiceParam("filmStock");
+        c->setLabels("Film Stock", "Film Stock", "Stock");
+        c->setHint("Parametric (curves) is Speak's own tone spine below (Stock Family, "
+                   "Contrast, Shoulder, Toe) and renders exactly as before.\n\n"
+                   "A named stock replaces that spine with baked two-stage tables from "
+                   "AllastorV/Fixer's spectral model of the stock's published data sheet "
+                   "(Apache 2.0): scene light -> the negative (three development slots, "
+                   "mixed by Push / Pull) -> printer lights -> the print (Kodak 2383 for "
+                   "cinema negatives, Kodak Endura for still negatives, Ilford Multigrade IV "
+                   "RC for Tri-X; Ektachrome is a slide, viewed directly). The result is "
+                   "the finished print as projected: do not add another tone mapping (DRT) "
+                   "after this node. Halation re-exposes the negative in this mode too; "
+                   "Strength mixes it with the input.\n\n"
+                   "Reference emulations only, not affiliated with or endorsed by Kodak, "
+                   "Fujifilm or Ilford; the data are approximate digitizations of their "
+                   "published technical data.");
+        c->appendOption("Parametric (curves)");
+        for (int i = 0; i < speakstock::kStockCount; ++i) c->appendOption(speakstock::kStocks[i].label);
+        c->setDefault(0);
+        c->setParent(*grpTone);
+        page->addChild(*c);
+    }
+    sDefDouble(p_Desc, page, "pushPull", "Push / Pull (stops)",
+               "Development of the selected film stock, in stops: + pushes (more contrast), "
+               "- pulls (less). Mixes Fixer's three development slots (under / normal / over, "
+               "negative contrast 0.85 / 1 / 1.15) with a smooth weight; +-2 is the full slot. "
+               "Film Stock only.", 0.0, -2.0, 2.0, 0.01, grpTone);
     sDefBool(p_Desc, page, "enableTone", "Enable Film Tone",
-             "Toggle the tone scale to compare against the untouched image.", true, grpTone);
+             "Toggle the parametric tone scale to compare against the untouched image. "
+             "A named Film Stock is its own tone stage, so this toggle rests there.", true, grpTone);
     {
         OFX::ChoiceParamDescriptor* c = p_Desc.defineChoiceParam("stockPreset");
         c->setLabels("Stock Family", "Stock Family", "Stock");
@@ -869,7 +1001,10 @@ void SpeakPluginFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, O
                "(more shadow lift).", 3.5, 0.5, 8.0, 0.05, grpTone);
     sDefDouble(p_Desc, page, "printerR", "Printer Light R",
                "Red color timing in printer points (1 pt = 0.025 logE), injected between "
-               "the negative and print. Neutral-preserving and curve-shaped.", 0.0, -12.0, 12.0, 0.1, grpTone);
+               "the negative and print: + points print denser in that layer, so less red "
+               "on screen. Applies to the parametric spine and to film-stock negatives; "
+               "Tri-X uses Master only and Ektachrome (a slide, no print) uses none.",
+               0.0, -12.0, 12.0, 0.1, grpTone);
     sDefDouble(p_Desc, page, "printerG", "Printer Light G",
                "Green color timing in printer points.", 0.0, -12.0, 12.0, 0.1, grpTone);
     sDefDouble(p_Desc, page, "printerB", "Printer Light B",

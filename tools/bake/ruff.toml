@@ -1,0 +1,6 @@
+# Lint settings for the bake tools. The files copied from AllastorV/Fixer
+# (filmemu/ and bake_luts.py) are kept byte-identical to upstream apart from
+# their provenance header, so they are excluded from lint the same way the
+# vendored ofx/ tree is left untouched. Every file written for this repository
+# is linted.
+extend-exclude = ["filmemu", "bake_luts.py"]

@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "kodak-endura",
+  "label": "Kodak Professional Supra Endura VC Digital Paper",
+  "print_lo": -4.426465205140122,
+  "print_hi": 1.573534794859878,
+  "lut_size": 41,
+  "lut_dtype": "float16",
+  "lut_byte_order": "little",
+  "lut_axis_order": "r_fastest",
+  "lut_channels": 3,
+  "lut_value": "dwg_di",
+  "lut_input": "print_log_exposure normalized by (x - print_lo) / (print_hi - print_lo)",
+  "grey_balance": "fixer family balance",
+  "data_source": "approximate digitization of manufacturer technical data (Kodak technical data E-4042 (July 2008), curves read from the PDF's vector paths (page 5)); not supplied or endorsed by the manufacturer"
+}

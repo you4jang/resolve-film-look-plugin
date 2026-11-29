@@ -45,6 +45,8 @@ typedef struct SpeakParams
     int statusStrip; int statusText[28];
     SpeakProfile profile;
     int maskExternal;
+    int stockMode; int stockLutSize; int stockPrintSize; float stockPush;
+    float stockNegBias; float stockPrintLo; float stockPrintInv;
 } SpeakParams;
 
 constant float kLog10_2 = 0.301029996f;
@@ -153,6 +155,111 @@ inline float toneChannel(float lin, int ch, constant SpeakProfile& p)
     float Dprn = chainDensity(stops, ch, p);
     float Dref = chainDensity(0.0f, ch, p);
     return k18Gray * pow10f(-(Dprn - Dref));
+}
+
+// ---- Stock LUT mode (M2) — see speak_core.h "STOCK LUT MODE" ----
+constant float kStock709toDWG[9] = {
+    0.56276746f, 0.32351659f, 0.11371596f,
+    0.07775464f, 0.74957735f, 0.17266802f,
+    0.06466920f, 0.19199869f, 0.74333211f };
+constant float kStockDWGto709[9] = {
+    1.89861490f,-0.79217618f,-0.10643872f,
+   -0.16894879f, 1.48897575f,-0.32002697f,
+   -0.12153916f,-0.31567585f, 1.43721501f };
+constant float kStockAP1toDWG[9] = {
+    0.91467753f, 0.00447906f, 0.08084341f,
+    0.03079375f, 0.78450535f, 0.18470090f,
+    0.06741276f, 0.08295544f, 0.84963181f };
+constant float kStockDWGtoAP1[9] = {
+    1.10091538f, 0.00490402f,-0.10581940f,
+   -0.02318102f, 1.30457632f,-0.28139529f,
+   -0.08508715f,-0.12776392f, 1.21285107f };
+
+inline bool stockActive(constant SpeakParams& pr)
+{
+    return (pr.stockMode != 0) && (pr.strength > 0.0f);
+}
+inline void stockToDWG(int cs, float r, float g, float b, thread float& oR, thread float& oG, thread float& oB)
+{
+    if (cs == 1)      mul3(kStock709toDWG, r, g, b, oR, oG, oB);
+    else if (cs == 3) mul3(kStockAP1toDWG, r, g, b, oR, oG, oB);
+    else { oR = r; oG = g; oB = b; }
+}
+inline void stockFromDWG(int cs, float r, float g, float b, thread float& oR, thread float& oG, thread float& oB)
+{
+    if (cs == 1)      mul3(kStockDWGto709, r, g, b, oR, oG, oB);
+    else if (cs == 3) mul3(kStockDWGtoAP1, r, g, b, oR, oG, oB);
+    else { oR = r; oG = g; oB = b; }
+}
+inline void stockSlotWeights(float push, thread float* w)
+{
+    float a = push < 0.0f ? -push : push;
+    float t = (a < 2.0f ? a : 2.0f) * 0.5f;
+    float s = t * t * (3.0f - 2.0f * t);
+    w[0] = push < 0.0f ? s : 0.0f;
+    w[1] = 1.0f - s;
+    w[2] = push >= 0.0f ? s : 0.0f;
+}
+inline void stockTetra(device const float* t, int n, float cr, float cg, float cb, thread float* out)
+{
+    float co[3] = { cr, cg, cb };
+    int c[3];
+    float f[3];
+    for (int k = 0; k < 3; ++k) {
+        float v = co[k] > 0.0f ? (co[k] < 1.0f ? co[k] : 1.0f) : 0.0f;
+        float p = v * float(n - 1);
+        int i = int(p);
+        if (i > n - 2) i = n - 2;
+        c[k] = i;
+        f[k] = p - float(i);
+    }
+    int o[3] = { 0, 1, 2 };
+    for (int i = 0; i < 2; ++i)
+        for (int j = i + 1; j < 3; ++j)
+            if (f[o[j]] > f[o[i]]) { int s = o[i]; o[i] = o[j]; o[j] = s; }
+    int idx = ((c[2] * n + c[1]) * n + c[0]) * 3;
+    float p0 = t[idx + 0], p1 = t[idx + 1], p2 = t[idx + 2];
+    out[0] = p0; out[1] = p1; out[2] = p2;
+    for (int i = 0; i < 3; ++i) {
+        c[o[i]] += 1;
+        idx = ((c[2] * n + c[1]) * n + c[0]) * 3;
+        float w = f[o[i]];
+        float q0 = t[idx + 0], q1 = t[idx + 1], q2 = t[idx + 2];
+        out[0] += w * (q0 - p0); out[1] += w * (q1 - p1); out[2] += w * (q2 - p2);
+        p0 = q0; p1 = q1; p2 = q2;
+    }
+}
+inline void stockEval(device const float* lut, constant SpeakParams& pr,
+                      float r, float g, float b, thread float& oR, thread float& oG, thread float& oB)
+{
+    int n = pr.stockLutSize;
+    int tab = n * n * n * 3;
+    float w[3];
+    stockSlotWeights(pr.stockPush, w);
+    float cr = diEncode(r), cg = diEncode(g), cb = diEncode(b);
+    float acc[3] = { 0.0f, 0.0f, 0.0f };
+    for (int s = 0; s < 3; ++s) {
+        if (w[s] == 0.0f) continue;
+        float v[3];
+        stockTetra(lut + s * tab, n, cr, cg, cb, v);
+        acc[0] += w[s] * v[0]; acc[1] += w[s] * v[1]; acc[2] += w[s] * v[2];
+    }
+    float q[3];
+    for (int c = 0; c < 3; ++c)
+        q[c] = (acc[c] + pr.stockNegBias + (pr.profile.printerMaster + pr.profile.printerLights[c]) * kPrinterPt
+                - pr.stockPrintLo) * pr.stockPrintInv;
+    float d[3];
+    stockTetra(lut + 3 * tab, pr.stockPrintSize, q[0], q[1], q[2], d);
+    oR = diDecode(d[0]); oG = diDecode(d[1]); oB = diDecode(d[2]);
+}
+inline void stockLook(device const float* lut, constant SpeakParams& pr,
+                      float r, float g, float b, thread float& oR, thread float& oG, thread float& oB)
+{
+    int cs = pr.inputColorSpace;
+    float dr, dg, db, fr, fg, fb;
+    stockToDWG(cs, r, g, b, dr, dg, db);
+    stockEval(lut, pr, dr, dg, db, fr, fg, fb);
+    stockFromDWG(cs, fr, fg, fb, oR, oG, oB);
 }
 #define SPEAK_EXP_BINS       128
 #define SPEAK_STATS_HIST_EXP 0
@@ -268,7 +375,7 @@ inline float halSigmaPx(int H, constant SpeakParams& pr)
 }
 inline bool halActive(constant SpeakParams& pr)
 {
-    return (pr.enableTone != 0) && (pr.strength > 0.0f) && (halAmountOf(pr) > 0.0f);
+    return ((pr.enableTone != 0) || (pr.stockMode != 0)) && (pr.strength > 0.0f) && (halAmountOf(pr) > 0.0f);
 }
 
 // ---- pyramid geometry (identical arithmetic in all four backends) ----
@@ -404,7 +511,7 @@ inline void halAccumPixel(device const float* arena, constant HalAccum& lv,
 inline void lookLinear(float r, float g, float b,
                        float scatR, float scatG, float scatB,
                        float vgain,
-                       constant SpeakParams& pr,
+                       constant SpeakParams& pr, device const float* stockLut,
                        thread float& oR, thread float& oG, thread float& oB)
 {
     int cs = pr.inputColorSpace;
@@ -412,7 +519,22 @@ inline void lookLinear(float r, float g, float b,
     float lg = vgain * decodeToLinear(cs, g);
     float lb = vgain * decodeToLinear(cs, b);
     float mr = lr, mg = lg, mb = lb;
-    if ((pr.enableTone != 0) && (pr.strength > 0.0f)) {
+    if (stockActive(pr)) {
+        // Stock LUT mode replaces the spine; re-exposure enters the negative.
+        float s = clampf(pr.strength, 0.0f, 1.0f);
+        float a = halAmountOf(pr);
+        float er = lr, eg = lg, eb = lb;
+        if (a > 0.0f) {
+            er = lr + a * kHalWeight[0] * scatR;
+            eg = lg + a * kHalWeight[1] * scatG;
+            eb = lb + a * kHalWeight[2] * scatB;
+        }
+        float tr, tg, tb;
+        stockLook(stockLut, pr, er, eg, eb, tr, tg, tb);
+        mr = lerpf(lr, tr, s);
+        mg = lerpf(lg, tg, s);
+        mb = lerpf(lb, tb, s);
+    } else if ((pr.enableTone != 0) && (pr.strength > 0.0f)) {
         float s = clampf(pr.strength, 0.0f, 1.0f);
         float a = halAmountOf(pr);
         // RE-EXPOSURE: the scattered light goes in the CURVE'S ARGUMENT. The dry
@@ -612,18 +734,23 @@ inline void weaveSamplePixel(device const float* img, int W, int H,
     out4[3] = out4[3] < 0.0f ? 0.0f : (out4[3] > 1.0f ? 1.0f : out4[3]);
 }
 
-inline float scopeYStops(float inStops, int ch, constant SpeakParams& pr)
+inline float scopeYStops(float inStops, int ch, constant SpeakParams& pr, device const float* stockLut)
 {
     float lin = k18Gray * exp2(inStops);
     float outLin = lin;
-    if ((pr.enableTone != 0) && (pr.strength > 0.0f)) {
+    if (stockActive(pr)) {
+        float s = clampf(pr.strength, 0.0f, 1.0f);
+        float o[3];
+        stockLook(stockLut, pr, lin, lin, lin, o[0], o[1], o[2]);
+        outLin = lerpf(lin, o[ch], s);
+    } else if ((pr.enableTone != 0) && (pr.strength > 0.0f)) {
         float s = clampf(pr.strength, 0.0f, 1.0f);
         outLin = lerpf(lin, toneChannel(lin, ch, pr.profile), s);
     }
     return log2((outLin < kLinTiny ? kLinTiny : outLin) / k18Gray);
 }
 
-inline bool hdScopePixel(int x, int y, int W, int H, constant SpeakParams& pr,
+inline bool hdScopePixel(int x, int y, int W, int H, constant SpeakParams& pr, device const float* stockLut,
                          device const uint* stats,
                          thread float& outR, thread float& outG, thread float& outB)
 {
@@ -666,8 +793,8 @@ inline bool hdScopePixel(int x, int y, int W, int H, constant SpeakParams& pr,
     for (int ch = 0; ch < 3; ++ch) {
         float inS  = -6.0f + 12.0f * (float(gx)     / (plotW - 1));
         float inS2 = -6.0f + 12.0f * (float(gx + 1) / (plotW - 1));
-        float y0 = scopeYStops(inS,  ch, pr);
-        float y1 = scopeYStops(inS2, ch, pr);
+        float y0 = scopeYStops(inS,  ch, pr, stockLut);
+        float y1 = scopeYStops(inS2, ch, pr, stockLut);
         if (y0 > y1) { float tt = y0; y0 = y1; y1 = tt; }
         float lo = y1 < y0 ? y1 : y0, hi = y1 > y0 ? y1 : y0;
         if (rowStops <= hi + 0.09f && rowStops >= lo - 0.09f) {
@@ -992,23 +1119,25 @@ inline void processPixel(float r, float g, float b, float srcA,
                          float bloomR, float bloomG, float bloomB,
                          int x, int y, int W, int H,
                          constant SpeakParams& pr, device const uint* stats,
+                         device const float* stockLut,
                          int drawScopes,
                          thread float& outR, thread float& outG, thread float& outB)
 {
     int cs = pr.inputColorSpace;
     bool toneOn = (pr.enableTone != 0) && (pr.strength > 0.0f);
+    bool stockOn = stockActive(pr);
     bool dyeOn = (pr.enableDye != 0) && dyeActive(pr.profile);
     bool splitOn = (pr.enableSplit != 0) && splitActive(pr.profile);
     bool grainOn = grainActive(pr);
     bool bloomOn = bloomActive(pr);
     bool vignOn = vignActive(pr);
     bool bake = (pr.outputMode == 1);
-    if (!toneOn && !dyeOn && !splitOn && !grainOn && !bloomOn && !vignOn && !bake) {
+    if (!toneOn && !stockOn && !dyeOn && !splitOn && !grainOn && !bloomOn && !vignOn && !bake) {
         outR = r; outG = g; outB = b;
     } else {
         float mr, mg, mb;
         lookLinear(r, g, b, scatR, scatG, scatB, vignGain(x, y, W, H, pr),
-                   pr, mr, mg, mb);
+                   pr, stockLut, mr, mg, mb);
         applyGrain(mr, mg, mb, srcA, x, y, H, pr);
         bloomApplyPixel(mr, mg, mb, bloomR, bloomG, bloomB, pr);
         if (bake) {
@@ -1034,7 +1163,7 @@ inline void processPixel(float r, float g, float b, float srcA,
     // NOT auto-normalized — see speak_core.h.
     if (pr.viewMode == 3) {
         float a = halAmountOf(pr);
-        float on = ((pr.enableTone != 0) && (pr.strength > 0.0f)) ? 1.0f : 0.0f;
+        float on = (toneOn || stockOn) ? 1.0f : 0.0f;
         float sr = on * a * kHalWeight[0] * scatR;
         float sg = on * a * kHalWeight[1] * scatG;
         float sb = on * a * kHalWeight[2] * scatB;
@@ -1059,7 +1188,7 @@ inline void processPixel(float r, float g, float b, float srcA,
     if (pr.viewMode == 4) {
         float pr0, pg0, pb0, pr1, pg1, pb1;
         lookLinear(r, g, b, scatR, scatG, scatB, vignGain(x, y, W, H, pr),
-                   pr, pr0, pg0, pb0);
+                   pr, stockLut, pr0, pg0, pb0);
         pr1 = pr0; pg1 = pg0; pb1 = pb0;
         applyGrain(pr1, pg1, pb1, srcA, x, y, H, pr);
         float gr = k18Gray + (pr1 - pr0);
@@ -1089,7 +1218,7 @@ inline void processPixel(float r, float g, float b, float srcA,
     if (pr.viewMode == 5) {
         float lr0, lg0, lb0, lr1, lg1, lb1;
         lookLinear(r, g, b, scatR, scatG, scatB, vignGain(x, y, W, H, pr),
-                   pr, lr0, lg0, lb0);
+                   pr, stockLut, lr0, lg0, lb0);
         applyGrain(lr0, lg0, lb0, srcA, x, y, H, pr);
         lr1 = lr0; lg1 = lg0; lb1 = lb0;
         bloomApplyPixel(lr1, lg1, lb1, bloomR, bloomG, bloomB, pr);
@@ -1122,7 +1251,7 @@ inline void processPixel(float r, float g, float b, float srcA,
 
     if (drawScopes != 0) {
         float sr, sg, sb;
-        if (hdScopePixel(x, y, W, H, pr, stats, sr, sg, sb)) { outR = sr; outG = sg; outB = sb; }
+        if (hdScopePixel(x, y, W, H, pr, stockLut, stats, sr, sg, sb)) { outR = sr; outG = sg; outB = sb; }
         if (densityScopePixel(x, y, W, H, pr, stats, sr, sg, sb)) { outR = sr; outG = sg; outB = sb; }
         if (statusStripPixel(x, y, W, H, pr, sr, sg, sb)) { outR = sr; outG = sg; outB = sb; }
     }
@@ -1252,6 +1381,7 @@ kernel void SpeakStatsKernel(constant SpeakParams& p [[buffer(0)]],
                              device atomic_uint* stats [[buffer(4)]],
                              device const float* scat [[buffer(5)]],
                              device const float* bscat [[buffer(6)]],
+                             device const float* stockLut [[buffer(7)]],
                              uint2 gid [[thread_position_in_grid]])
 {
     int x = int(gid.x) * 2, y = int(gid.y) * 2;
@@ -1268,7 +1398,7 @@ kernel void SpeakStatsKernel(constant SpeakParams& p [[buffer(0)]],
         if (hal) { sR = scat[j + 0]; sG = scat[j + 1]; sB = scat[j + 2]; }
         float mr, mg, mb;
         lookLinear(src[i + 0], src[i + 1], src[i + 2], sR, sG, sB,
-                   vignGain(x, y, W, H, p), p, mr, mg, mb);
+                   vignGain(x, y, W, H, p), p, stockLut, mr, mg, mb);
         // Grain and bloom are part of the result, so the parade measures
         // them (G17's rule; bscat is only dereferenced when the host built it).
         applyGrain(mr, mg, mb, src[i + 3], x, y, H, p);
@@ -1302,6 +1432,7 @@ kernel void SpeakKernel(constant SpeakParams& p [[buffer(0)]],
                         device const float* scat [[buffer(6)]],
                         device const float* bscat [[buffer(7)]],
                         constant int& drawScopes [[buffer(8)]],
+                        device const float* stockLut [[buffer(9)]],
                         uint2 gid [[thread_position_in_grid]])
 {
     if ((int)gid.x >= W || (int)gid.y >= H) return;
@@ -1316,7 +1447,7 @@ kernel void SpeakKernel(constant SpeakParams& p [[buffer(0)]],
     if (blm && bloomActive(p)) { bR = bscat[j + 0]; bG = bscat[j + 1]; bB = bscat[j + 2]; }
     float oR, oG, oB;
     processPixel(src[i + 0], src[i + 1], src[i + 2], src[i + 3], sR, sG, sB,
-                 bR, bG, bB, x, y, W, H, p, stats, drawScopes, oR, oG, oB);
+                 bR, bG, bB, x, y, W, H, p, stats, stockLut, drawScopes, oR, oG, oB);
     dst[i + 0] = oR; dst[i + 1] = oG; dst[i + 2] = oB; dst[i + 3] = p.maskExternal ? 1.0f : src[i + 3];
 }
 
@@ -1329,6 +1460,7 @@ kernel void SpeakLookKernel(constant SpeakParams& p [[buffer(0)]],
                             device const float* src [[buffer(3)]],
                             device const float* scat [[buffer(4)]],
                             device float* arena [[buffer(5)]],
+                            device const float* stockLut [[buffer(6)]],
                             uint2 gid [[thread_position_in_grid]])
 {
     if ((int)gid.x >= W || (int)gid.y >= H) return;
@@ -1340,7 +1472,7 @@ kernel void SpeakLookKernel(constant SpeakParams& p [[buffer(0)]],
     if (hal) { sR = scat[j + 0]; sG = scat[j + 1]; sB = scat[j + 2]; }
     float lr, lg, lb;
     lookLinear(src[i + 0], src[i + 1], src[i + 2], sR, sG, sB,
-               vignGain(x, y, W, H, p), p, lr, lg, lb);
+               vignGain(x, y, W, H, p), p, stockLut, lr, lg, lb);
     applyGrain(lr, lg, lb, src[i + 3], x, y, H, p);
     // One non-finite pixel must stay ONE pixel: unguarded, the pyramid mean
     // and the veil term spread it to the whole frame (speak_core.h
@@ -1392,13 +1524,14 @@ kernel void SpeakScopeOverlayKernel(constant SpeakParams& p [[buffer(0)]],
                                     constant int& H [[buffer(2)]],
                                     device const uint* stats [[buffer(3)]],
                                     device float* dst [[buffer(4)]],
+                                    device const float* stockLut [[buffer(5)]],
                                     uint2 gid [[thread_position_in_grid]])
 {
     if ((int)gid.x >= W || (int)gid.y >= H) return;
     int x = int(gid.x), y = int(gid.y);
     float sr, sg, sb;
     int i = (y * W + x) * 4;
-    if (hdScopePixel(x, y, W, H, p, stats, sr, sg, sb)) {
+    if (hdScopePixel(x, y, W, H, p, stockLut, stats, sr, sg, sb)) {
         dst[i + 0] = sr; dst[i + 1] = sg; dst[i + 2] = sb;
     }
     if (densityScopePixel(x, y, W, H, p, stats, sr, sg, sb)) {
@@ -1455,7 +1588,7 @@ static float halAmountOf(const SpeakParams& pr)
 }
 static bool halActive(const SpeakParams& pr)
 {
-    return (pr.enableTone != 0) && (pr.strength > 0.0f) && (halAmountOf(pr) > 0.0f);
+    return ((pr.enableTone != 0) || (pr.stockMode != 0)) && (pr.strength > 0.0f) && (halAmountOf(pr) > 0.0f);
 }
 static float hostClampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
 static float bloomAmountOf(const SpeakParams& pr)
@@ -1544,12 +1677,16 @@ struct SpeakRes {
     // including the normalize kernel's meanC, which is guarded on isBloom
     // precisely because 0 * undefined-contents could be NaN.
     id<MTLBuffer> nullBuf = nil;
+    // Stock LUT mode: one device copy per loaded stock (SpeakStockTables.id),
+    // uploaded the first time that stock renders on this queue — never per frame.
+    std::unordered_map<int, id<MTLBuffer> > stockBufs;
 };
 static std::mutex s_speakMutex;
 static std::unordered_map<void*, SpeakRes> s_speakPipe;
 
 void RunMetalSpeak(void* p_CmdQ, int p_Width, int p_Height,
-                   const SpeakParams& p_Params, const float* p_Src, float* p_Dst)
+                   const SpeakParams& p_Params, const float* p_Src, float* p_Dst,
+                   const SpeakStockTables* p_Stock)
 {
     id<MTLCommandQueue> queue = static_cast<id<MTLCommandQueue> >(p_CmdQ);
     id<MTLDevice> device = queue.device;
@@ -1658,8 +1795,17 @@ void RunMetalSpeak(void* p_CmdQ, int p_Width, int p_Height,
             }
             if (!r.preBuf) { fprintf(stderr, "Speak: weave alloc failed\n"); return; }
         }
+        if (p_Params.stockMode != 0) {
+            id<MTLBuffer>& sb = r.stockBufs[p_Stock->id];
+            if (sb == nil)
+                sb = [device newBufferWithBytes:p_Stock->data
+                                         length:(static_cast<size_t>(p_Stock->floats) * sizeof(float))
+                                        options:MTLResourceStorageModeShared];
+            if (sb == nil) { fprintf(stderr, "Speak: stock table upload failed\n"); return; }
+        }
         res = r;
     }
+    id<MTLBuffer> stockBind = (p_Params.stockMode != 0) ? res.stockBufs[p_Stock->id] : res.nullBuf;
 
     SpeakParams params = p_Params;
     int W = p_Width, H = p_Height;
@@ -1760,6 +1906,7 @@ void RunMetalSpeak(void* p_CmdQ, int p_Width, int p_Height,
         [enc setBuffer:src offset:0 atIndex:3];
         [enc setBuffer:scatBind offset:0 atIndex:4];
         [enc setBuffer:res.arenaBuf offset:0 atIndex:5];
+        [enc setBuffer:stockBind offset:0 atIndex:6];
         [enc dispatchThreadgroups:full threadsPerThreadgroup:tg];
         [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
 
@@ -1826,6 +1973,7 @@ void RunMetalSpeak(void* p_CmdQ, int p_Width, int p_Height,
         [enc setBuffer:res.statsBuf offset:0 atIndex:4];
         [enc setBuffer:scatBind offset:0 atIndex:5];
         [enc setBuffer:bscatBind offset:0 atIndex:6];
+        [enc setBuffer:stockBind offset:0 atIndex:7];
         // ceil(W/2) sample threads (the kernel indexes x = gid*2). This form
         // already over-covered and was never short, but state the intent the
         // same way the other two backends now do — they WERE short by one column
@@ -1853,6 +2001,7 @@ void RunMetalSpeak(void* p_CmdQ, int p_Width, int p_Height,
     [enc setBuffer:scatBind offset:0 atIndex:6];
     [enc setBuffer:bscatBind offset:0 atIndex:7];
     [enc setBytes:&drawScopes length:sizeof(int) atIndex:8];
+    [enc setBuffer:stockBind offset:0 atIndex:9];
     const MTLSize grid = MTLSizeMake((p_Width + 15) / 16, (p_Height + 15) / 16, 1);
     [enc dispatchThreadgroups:grid threadsPerThreadgroup:tg];
 
@@ -1882,6 +2031,7 @@ void RunMetalSpeak(void* p_CmdQ, int p_Width, int p_Height,
             [enc setBytes:&H length:sizeof(int) atIndex:2];
             [enc setBuffer:res.statsBuf offset:0 atIndex:3];
             [enc setBuffer:dst offset:0 atIndex:4];
+            [enc setBuffer:stockBind offset:0 atIndex:5];
             [enc dispatchThreadgroups:grid threadsPerThreadgroup:tg];
         }
     }

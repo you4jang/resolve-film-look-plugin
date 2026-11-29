@@ -212,7 +212,40 @@ typedef struct SpeakParams
                            // Speak is the matte's consumer and the OUTPUT alpha
                            // is forced opaque (a matte that keeps riding past
                            // its consumer is what host alpha math feeds on)
+
+    // ---- Stock LUT mode (M2): Fixer's two-stage film model, baked by
+    // tools/bake into 33^3 tables (speak_core.h "STOCK LUT MODE"). The tables
+    // themselves travel in a separate float buffer (SpeakStockTables below);
+    // these fields only describe them. stockMode 0 leaves every pixel exactly
+    // as the Parametric spine renders it.
+    int   stockMode;       // SPEAK_STOCKMODE_*
+    int   stockLutSize;    // node count per axis of the three negative slot tables
+    int   stockPrintSize;  // node count per axis of the print (or reversal view) table
+    float stockPush;       // push (+) / pull (-) development in stops, Fixer's [-2, 2]
+    float stockNegBias;    // added back to the stored negative values (= Fixer's print x0)
+    float stockPrintLo;    // print table domain start, log10 exposure (Fixer's print_lo)
+    float stockPrintInv;   // 1 / (print_hi - print_lo) (Fixer's print_inv)
 } SpeakParams;
+
+// stockMode values
+#define SPEAK_STOCKMODE_PARAMETRIC 0   // the H&D spine (Speak's tone scale), default
+#define SPEAK_STOCKMODE_LUT        1   // the selected stock's baked two-stage tables
+
+// ---------------------------------------------------------------------------
+// SpeakStockTables — HOST-SIDE handle to a loaded stock's tables (never passed
+// to a kernel by value; it is not part of the 4-byte-field layout above). The
+// float buffer holds four tables back to back, each n^3 RGB triplets with R
+// fastest: negative under, normal, over (stockLutSize^3 each), then the print
+// (or reversal view) table (stockPrintSize^3). `id` is stable for the process
+// lifetime of one loaded stock, so a GPU backend can keep one device buffer per
+// id and upload only when a different stock is selected.
+// ---------------------------------------------------------------------------
+typedef struct SpeakStockTables
+{
+    const float* data;
+    long long    floats;
+    int          id;
+} SpeakStockTables;
 
 // ---------------------------------------------------------------------------
 // Scope statistics buffer (uint32 slots). The scopes are measured FROM the

@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "ilford-multigrade-iv-rc",
+  "label": "Ilford Multigrade IV RC",
+  "print_lo": -0.6515270935960591,
+  "print_hi": 5.348472906403941,
+  "lut_size": 41,
+  "lut_dtype": "float16",
+  "lut_byte_order": "little",
+  "lut_axis_order": "r_fastest",
+  "lut_channels": 3,
+  "lut_value": "dwg_di",
+  "lut_input": "print_log_exposure normalized by (x - print_lo) / (print_hi - print_lo)",
+  "grey_balance": "none (black and white)",
+  "data_source": "approximate digitization of manufacturer technical data (HARMAN technology Limited, ILFORD MULTIGRADE RC PAPERS Technical Information (June 2019); curves traced from the PDF's raster chart images (spectral page 1, characteristic curves page 3)); not supplied or endorsed by the manufacturer"
+}

@@ -10,7 +10,8 @@
 //
 // It also checks the externally visible identity (identifier, label, group,
 // description notice), that no CUDA render path is advertised, and the
-// ship defaults of Status Strip (off) and Input Color Space (Rec.709 G2.4).
+// ship defaults of Status Strip (off) and Input Color Space (Rec.709 G2.4),
+// the M1 grain surface and the M2 Film Stock / Push-Pull surface.
 //
 // Build: c++ -O2 -std=c++14 -I../ofx/include test_describe.cpp -o test_describe
 // Run:   ./test_describe ../plugin/KeeKeeResolverFilmLook.ofx.bundle/Contents/MacOS/KeeKeeResolverFilmLook.ofx
@@ -339,6 +340,19 @@ static size_t paramOptionCount(const char* name)
     return it != ps->s.end() ? it->second.size() : 0;
 }
 
+static bool paramOptionIs(const char* name, size_t idx, const char* label)
+{
+    PropSet* ps = findParam(name);
+    if (!ps) return false;
+    auto it = ps->s.find(kOfxParamPropChoiceOption);
+    return it != ps->s.end() && it->second.size() > idx && it->second[idx] == label;
+}
+static bool paramHintHas(const char* name, const char* text)
+{
+    PropSet* ps = findParam(name);
+    return ps && propStr(ps, kOfxParamPropHint).find(text) != std::string::npos;
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 2) { fprintf(stderr, "usage: %s <plugin.ofx>\n", argv[0]); return 2; }
@@ -462,6 +476,21 @@ int main(int argc, char** argv)
                   "grainColor exists, 0..1, default 0.3");
             check(paramOptionCount("formatPreset") == 7 && paramDefaultIs("formatPreset", 0),
                   "Film Gauge lists (leave as set) + 6 gauges, default leave");
+            // M2 stock surface: Film Stock = Parametric + 12 stocks, default
+            // Parametric (identity at default holds), and Push / Pull in stops
+            // over Fixer's slot range.
+            check(paramOptionCount("filmStock") == 13 && paramDefaultIs("filmStock", 0),
+                  "Film Stock lists Parametric + 12 stocks, default Parametric");
+            check(paramOptionIs("filmStock", 0, "Parametric (curves)") &&
+                  paramOptionIs("filmStock", 4, "Kodak Vision3 500T") &&
+                  paramOptionIs("filmStock", 12, "Kodak Tri-X 400"),
+                  "Film Stock option labels (Parametric, Vision3 500T, Tri-X 400)");
+            check(paramHintHas("filmStock", "not affiliated with or endorsed by Kodak, Fujifilm"),
+                  "Film Stock hint carries the no-affiliation notice");
+            check(paramDoubleIs("pushPull", kOfxParamPropDefault, 0.0) &&
+                  paramDoubleIs("pushPull", kOfxParamPropMin, -2.0) &&
+                  paramDoubleIs("pushPull", kOfxParamPropMax, 2.0),
+                  "pushPull exists, -2..+2 stops, default 0");
         }
 
         st = plug->mainEntry(kOfxActionUnload, nullptr, nullptr, nullptr);

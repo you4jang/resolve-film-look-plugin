@@ -18,9 +18,14 @@
 
 #include "SpeakParams.h"
 #include "speak_core.h"
+#include "speak_stock.h"
 
 extern void RunOpenCLSpeak(void* p_CmdQ, int p_Width, int p_Height,
-                           const SpeakParams& p_Params, const float* p_Src, float* p_Dst);
+                           const SpeakParams& p_Params, const float* p_Src, float* p_Dst,
+                           const SpeakStockTables* p_Stock);
+
+// The stock tables the current case renders with (Stock LUT mode cases only).
+static SpeakStockTables g_stock = { nullptr, 0, -1 };
 
 static int g_fail = 0;
 
@@ -139,14 +144,14 @@ static void runSrc(int W, int H, const SpeakParams& p, const char* label, int mo
     const size_t bytes = n * sizeof(float);
 
     std::vector<float> cpu(n);
-    speakcore::speakFrame(src.data(), W, H, p, cpu.data());
+    speakcore::speakFrame(src.data(), W, H, p, cpu.data(), g_stock.data);
 
     cl_int err;
     cl_mem srcBuf = clCreateBuffer(g_ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, bytes,
                                    const_cast<float*>(src.data()), &err);
     cl_mem dstBuf = clCreateBuffer(g_ctx, CL_MEM_WRITE_ONLY, bytes, NULL, &err);
 
-    RunOpenCLSpeak((void*)g_q, W, H, p, (const float*)srcBuf, (float*)dstBuf);
+    RunOpenCLSpeak((void*)g_q, W, H, p, (const float*)srcBuf, (float*)dstBuf, &g_stock);
     clFinish(g_q);
 
     std::vector<float> gpu(n);
@@ -376,6 +381,66 @@ int main()
           run(W, H, p, "weave + scopes (chrome pinned)", 1); }
     } else {
         printf("  [SKIP] bloom parade / weave+scopes   (device's OpenCL atomics are broken)\n");
+    }
+
+    // ------------------------------------------------- Stock LUT mode (M2)
+    printf("  -- stock LUT mode (two-stage tables, tetrahedral) --\n");
+    {
+        const char* ids[4] = { "kodak-vision3-500t", "kodak-portra400", "kodak-ektachrome-e100", "kodak-trix400" };
+        speakstock::Tables tabs[4];
+        for (int k = 0; k < 4; ++k) {
+            int idx = -1;
+            for (int i = 0; i < speakstock::kStockCount; ++i)
+                if (!strcmp(speakstock::kStocks[i].id, ids[k])) idx = i;
+            std::string err;
+            if (!speakstock::loadStock("..", idx, tabs[k], err)) {
+                printf("  [FAIL] load %s: %s\n", ids[k], err.c_str()); g_fail++;
+            }
+        }
+        auto use = [&](int k, SpeakParams& p) {
+            p.stockMode = SPEAK_STOCKMODE_LUT;
+            tabs[k].applyTo(p);
+            g_stock.data = tabs[k].data.data();
+            g_stock.floats = static_cast<long long>(tabs[k].data.size());
+            g_stock.id = k;
+        };
+        { SpeakParams p = baseParams(); p.enableTone = 0; p.inputColorSpace = SPEAK_CS_REC709_G24; use(0, p);
+          run(W, H, p, "stock 500T Rec709-in", 0); }
+        { SpeakParams p = baseParams(); p.enableTone = 0; use(1, p);
+          run(W, H, p, "stock Portra 400 DWG/DI-in", 0); }
+        { SpeakParams p = baseParams(); p.enableTone = 0; use(0, p); p.stockPush = 1.0f;
+          run(W, H, p, "stock 500T push +1", 0); }
+        { SpeakParams p = baseParams(); p.enableTone = 0; use(1, p); p.stockPush = -1.3f;
+          p.profile.printerLights[0] = 4.0f; p.profile.printerLights[2] = -3.0f; p.profile.printerMaster = 1.5f;
+          run(W, H, p, "stock Portra 400 pull -1.3 + printer lights", 0); }
+        { SpeakParams p = baseParams(); p.enableTone = 0; p.inputColorSpace = SPEAK_CS_ACESCCT; use(2, p);
+          p.strength = 0.6f;
+          run(W, H, p, "stock E100 ACEScct-in s0.6", 0); }
+        { SpeakParams p = baseParams(); p.enableTone = 0; use(3, p); p.stockPush = 0.5f; p.profile.printerMaster = -2.0f;
+          run(W, H, p, "stock Tri-X push 0.5 master -2", 0); }
+        { SpeakParams p = halParams(); p.enableTone = 0; p.profile = speakcore::neutralProfile();
+          p.profile.halAmount = 1.0f; p.profile.halRadius = 2.0f; p.profile.halThresh = 0.6f; use(0, p);
+          runHot(W, H, p, "stock 500T + halation (no Film Tone)", 0); }
+        { SpeakParams p = halParams(); p.enableTone = 0; p.profile = speakcore::neutralProfile();
+          p.profile.halAmount = 1.0f; p.profile.halRadius = 2.0f; p.profile.halThresh = 0.6f; use(0, p);
+          p.viewMode = SPEAK_VIEW_SCATTER;
+          runHot(W, H, p, "stock 500T halation scatter view", 0); }
+        { SpeakParams p = halParams(); p.enableTone = 0; p.profile = speakcore::neutralProfile();
+          p.profile.halAmount = 0.8f; p.profile.halRadius = 1.5f; p.profile.halThresh = 0.6f; use(1, p);
+          p.enableDye = 1; p.enableSplit = 1;
+          p.profile.subSat[0] = p.profile.subSat[1] = p.profile.subSat[2] = 0.4f;
+          p.profile.splitShadow[2] = -0.05f; p.enableGrain = 1; p.profile.grainAmount = 0.6f;
+          p.profile.bloomAmount = 0.3f; p.frameIndex = 9;
+          runHot(W, H, p, "stock Portra + halation + dye + split + grain + bloom", 0); }
+        if (atomicsOK) {
+            SpeakParams p = baseParams(); p.enableTone = 0; use(0, p); p.scopeHD = 1; p.scopeDensity = 1;
+            run(W, H, p, "stock 500T + scopes", 1);
+        } else {
+            printf("  [SKIP] stock 500T + scopes   (device's OpenCL atomics are broken)\n");
+        }
+        { SpeakParams p = baseParams(); p.enableTone = 0; p.outputMode = SPEAK_OUT_BAKE_REC709; use(1, p);
+          run(W, H, p, "stock Portra bake Rec.709", 2); }
+        g_stock.data = nullptr; g_stock.floats = 0; g_stock.id = -1;
     }
 
     printf("\n%s (%d failures)\n", g_fail ? "PARITY FAILED" : "PARITY GREEN", g_fail);

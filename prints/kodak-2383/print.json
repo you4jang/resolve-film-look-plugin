@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "kodak-2383",
+  "label": "Kodak Vision Color Print Film 2383",
+  "print_lo": -2.2950097202608317,
+  "print_hi": 3.7049902797391683,
+  "lut_size": 41,
+  "lut_dtype": "float16",
+  "lut_byte_order": "little",
+  "lut_axis_order": "r_fastest",
+  "lut_channels": 3,
+  "lut_value": "dwg_di",
+  "lut_input": "print_log_exposure normalized by (x - print_lo) / (print_hi - print_lo)",
+  "grey_balance": "fixer family balance",
+  "data_source": "approximate digitization of manufacturer technical data (Kodak technical data H-1-2383 (2026 edition), curves traced from the PDF's raster figures); not supplied or endorsed by the manufacturer"
+}

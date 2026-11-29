@@ -22,3 +22,12 @@ test/*.air
 
 .DS_Store
 out_*.ppm
+
+# bake tooling (tools/bake): local Python env and caches
+.venv/
+__pycache__/
+*.pyc
+.ruff_cache/
+
+# new test binaries
+test/test_stock

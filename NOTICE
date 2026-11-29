@@ -20,7 +20,42 @@ scripts and the build scripts come from Speak and keep their original file
 names. The original Speak documentation is kept under docs/speak/.
 
 Modifications in this fork include: a new plugin identifier, label, group and
-bundle name; removal of the CUDA render path; and changed defaults.
+bundle name; removal of the CUDA render path; changed defaults; the M1 grain
+controls; and the M2 stock LUT mode.
+
+--------------------------------------------------------------------------------
+Fixer (film stock data and spectral film model)
+--------------------------------------------------------------------------------
+
+The stock LUT mode uses data and code from Fixer (film-emulation-ofx).
+
+  Source:    https://github.com/AllastorV/Fixer
+  License:   Apache License 2.0 (full text: licenses/Apache-2.0.txt)
+  Copyright: Copyright 2026 Alp Cavas
+
+Fixer's NOTICE reads: "Not affiliated with or endorsed by Dehancer, Eastman
+Kodak, Fujifilm or any film manufacturer. Film stock names are used only to
+describe the emulated reference."
+
+Included from Fixer:
+  - tools/bake/filmemu/*.py and tools/bake/bake_luts.py: copied unmodified
+    apart from an added Apache 2.0 provenance header in each file;
+  - tools/bake/data/stocks/*.json: Fixer's stock data files, unmodified;
+  - tools/bake/data/jakob_nodes_33.npz: derived from Fixer's
+    data/jakob_nodes_65.npz (every second node; tools/bake/make_nodes33.py);
+  - stocks/ and prints/: lookup tables computed with the code and data above
+    (tools/bake/bake_stocks.py), stored in a different format (33^3 / 41^3
+    binary16 instead of 65^3 float32);
+  - the two-stage evaluation in plugin/speak_core.h (and its Metal and OpenCL
+    ports) restates Fixer's film_eval (engine/src/render.cu): slot weights,
+    printer-light offset and print-domain normalization, with tetrahedral
+    instead of trilinear sampling.
+
+The stock data are approximate digitizations of the manufacturers' published
+technical data sheets (Eastman Kodak, Kodak Alaris, FUJIFILM, HARMAN technology
+/ Ilford). They are not supplied, verified or endorsed by those manufacturers,
+and the emulations are references, not the manufacturers' products. Each
+stocks/<id>/stock.json names the data sheet it was read from.
 
 --------------------------------------------------------------------------------
 OpenFX API headers and C++ Support Library
@@ -43,5 +78,7 @@ Trademarks
 --------------------------------------------------------------------------------
 
 This project is not affiliated with, endorsed by, or sponsored by any film
-manufacturer, or by Blackmagic Design. DaVinci Resolve is a trademark of
+manufacturer (including Eastman Kodak, Kodak Alaris, FUJIFILM and HARMAN
+technology / Ilford), or by Blackmagic Design. Film stock names are used only
+to describe which published data an emulation was computed from. DaVinci Resolve is a trademark of
 Blackmagic Design Pty. Ltd.

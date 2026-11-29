@@ -39,12 +39,13 @@ static void gateLayout()
     // All-4-byte-field invariant: sizeof must equal the field count * 4.
     const size_t profFields = 82;   // see SpeakParams.h; keep in sync (+3 hal +5 grain +3 bloom +2 vign +2 weave)
     // v1.0: 16 v0.3 runtime fields + matteKeyMissing + statusStrip +
-    // statusText[28] = 46 ahead of the profile, then maskExternal after it.
-    const size_t parFields  = 47 + profFields;
+    // statusText[28] = 46 ahead of the profile, then maskExternal after it,
+    // then the 7 M2 stock fields (stockMode .. stockPrintInv).
+    const size_t parFields  = 47 + 7 + profFields;
     check(sizeof(float) == 4 && sizeof(int) == 4, "float/int are 4 bytes");
     check(sizeof(SpeakProfile) == profFields * 4, "sizeof(SpeakProfile)==328",
           (std::to_string(sizeof(SpeakProfile))).c_str());
-    check(sizeof(SpeakParams) == parFields * 4, "sizeof(SpeakParams)==516",
+    check(sizeof(SpeakParams) == parFields * 4, "sizeof(SpeakParams)==544",
           (std::to_string(sizeof(SpeakParams))).c_str());
     check(offsetof(SpeakParams, profile) == 46 * 4, "profile offset==184",
           (std::to_string(offsetof(SpeakParams, profile))).c_str());
@@ -54,6 +55,10 @@ static void gateLayout()
           (std::to_string(offsetof(SpeakParams, statusText))).c_str());
     check(offsetof(SpeakParams, maskExternal) == 128 * 4, "maskExternal offset==512",
           (std::to_string(offsetof(SpeakParams, maskExternal))).c_str());
+    check(offsetof(SpeakParams, stockMode) == 129 * 4, "stockMode offset==516",
+          (std::to_string(offsetof(SpeakParams, stockMode))).c_str());
+    check(offsetof(SpeakParams, stockPrintInv) == 135 * 4, "stockPrintInv offset==540",
+          (std::to_string(offsetof(SpeakParams, stockPrintInv))).c_str());
     // A few anchor offsets the GPU struct declarations must match.
     check(offsetof(SpeakProfile, printerLights) == 18 * 4, "printerLights offset==72");
     check(offsetof(SpeakProfile, prnDmin) == 22 * 4, "prnDmin offset==88");
@@ -235,9 +240,9 @@ static void gateScopeMatchesKernel()
             const float lin = k18Gray * std::exp2(inStops);
             const float enc = diEncode(lin);
             float oR, oG, oB;
-            processPixel(enc, enc, enc, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 4, 4, 100, 100, pr, kNoStats, 1, oR, oG, oB); // the REAL pixel path
+            processPixel(enc, enc, enc, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 4, 4, 100, 100, pr, kNoStats, nullptr, 1, oR, oG, oB); // the REAL pixel path
             for (int ch = 0; ch < 3; ++ch) {
-                const float scopeOut = scopeYStops(inStops, ch, pr);
+                const float scopeOut = scopeYStops(inStops, ch, pr, nullptr);
                 const float outCh = (ch == 0) ? oR : (ch == 1) ? oG : oB;
                 const float pxLin = decodeToLinear(pr.inputColorSpace, outCh);
                 const float pxStops = std::log2((pxLin < kLinTiny ? kLinTiny : pxLin) / k18Gray);
@@ -267,7 +272,7 @@ static void gateBakeCST()
         const float lin = std::pow(10.0f, -3.0f + 5.0f * (i / 400.0f));
         const float enc = diEncode(lin);
         float oR, oG, oB;
-        processPixel(enc, enc, enc, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 4, 4, 100, 100, pr, kNoStats, 1, oR, oG, oB);
+        processPixel(enc, enc, enc, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 4, 4, 100, 100, pr, kNoStats, nullptr, 1, oR, oG, oB);
         maxChroma = std::fmax(maxChroma, std::fmax(std::fabs(oR - oG), std::fabs(oG - oB)));
     }
     check(maxChroma < 2e-3f, "DWG neutral bakes to Rec.709 neutral",
@@ -277,7 +282,7 @@ static void gateBakeCST()
     {
         const float enc = diEncode(k18Gray);
         float oR, oG, oB;
-        processPixel(enc, enc, enc, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 4, 4, 100, 100, pr, kNoStats, 1, oR, oG, oB);
+        processPixel(enc, enc, enc, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 4, 4, 100, 100, pr, kNoStats, nullptr, 1, oR, oG, oB);
         const float expect = std::pow(k18Gray, 1.0f / 2.4f);
         check(std::fabs(oR - expect) < 3e-3f, "18% gray -> correct Rec.709 code",
               (std::string("got=") + std::to_string(oR) + " want=" + std::to_string(expect)).c_str());
@@ -325,22 +330,22 @@ static void gateViewDelivery()
     pr.viewMode = SPEAK_VIEW_INPUT;
     pr.profile = neutralProfile();
     float oR, oG, oB;
-    processPixel(encGray, encGray, encGray, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 4, 4, 100, 100, pr, kNoStats, 1, oR, oG, oB);
+    processPixel(encGray, encGray, encGray, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 4, 4, 100, 100, pr, kNoStats, nullptr, 1, oR, oG, oB);
     check(std::fabs(oR - rec709Gray) < 3e-3f, "bake+Input shows input in Rec.709",
           (std::string("got=") + std::to_string(oR) + " want=" + std::to_string(rec709Gray)).c_str());
     check(std::fabs(oR - encGray) > 0.1f, "bake+Input is NOT the raw DI buffer");
 
     // Working + Input view: bit-exact raw input pass-through.
     pr.outputMode = SPEAK_OUT_WORKING;
-    processPixel(encGray, encGray, encGray, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 4, 4, 100, 100, pr, kNoStats, 1, oR, oG, oB);
+    processPixel(encGray, encGray, encGray, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 4, 4, 100, 100, pr, kNoStats, nullptr, 1, oR, oG, oB);
     check(oR == encGray, "working+Input is bit-exact raw input");
 
     // Bake + Split: left half (input) and right half (result) share Rec.709 —
     // the left-half pixel equals the delivered input, the right-half is baked.
     pr.outputMode = SPEAK_OUT_BAKE_REC709; pr.viewMode = SPEAK_VIEW_SPLIT;
     float lR, lG, lB, rR, rG, rB;
-    processPixel(encGray, encGray, encGray, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 10, 4, 100, 100, pr, kNoStats, 1, lR, lG, lB);  // x<W/2 -> input
-    processPixel(encGray, encGray, encGray, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 90, 4, 100, 100, pr, kNoStats, 1, rR, rG, rB);  // x>=W/2 -> result
+    processPixel(encGray, encGray, encGray, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 10, 4, 100, 100, pr, kNoStats, nullptr, 1, lR, lG, lB);  // x<W/2 -> input
+    processPixel(encGray, encGray, encGray, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 90, 4, 100, 100, pr, kNoStats, nullptr, 1, rR, rG, rB);  // x>=W/2 -> result
     check(std::fabs(lR - rec709Gray) < 3e-3f, "bake+Split left half is delivered input (Rec.709)");
     check(std::fabs(rR - rec709Gray) < 6e-3f, "bake+Split right half is result (Rec.709, same space)");
 }
@@ -755,8 +760,8 @@ static void gateHalScopeSeesScatter()
     buildHalScatter(src.data(), W, H, pr, arena.data(), scat.data());
 
     std::vector<uint32_t> withScat(SPEAK_STATS_UINTS), blind(SPEAK_STATS_UINTS);
-    computeStats(src.data(), scat.data(), nullptr, W, H, pr, withScat.data());
-    computeStats(src.data(), nullptr,     nullptr, W, H, pr, blind.data());   // the bug, simulated
+    computeStats(src.data(), scat.data(), nullptr, W, H, pr, nullptr, withScat.data());
+    computeStats(src.data(), nullptr,     nullptr, W, H, pr, nullptr, blind.data());   // the bug, simulated
     int diff = 0;
     for (int k = 0; k < SPEAK_WF_COLS * SPEAK_WF_ROWS * 3; ++k)
         if (withScat[SPEAK_STATS_WF + k] != blind[SPEAK_STATS_WF + k]) diff++;
@@ -1883,8 +1888,8 @@ static void gateBloomScopeSeesBloom()
         }
     buildBloomScatter(lookBuf.data(), W, H, pr, arena.data(), scat.data());
     std::vector<uint32_t> withB(SPEAK_STATS_UINTS), blind(SPEAK_STATS_UINTS);
-    computeStats(src.data(), nullptr, scat.data(), W, H, pr, withB.data());
-    computeStats(src.data(), nullptr, nullptr,     W, H, pr, blind.data());
+    computeStats(src.data(), nullptr, scat.data(), W, H, pr, nullptr, withB.data());
+    computeStats(src.data(), nullptr, nullptr,     W, H, pr, nullptr, blind.data());
     int diff = 0;
     for (int k = 0; k < SPEAK_WF_COLS * SPEAK_WF_ROWS * 3; ++k)
         if (withB[SPEAK_STATS_WF + k] != blind[SPEAK_STATS_WF + k]) diff++;
@@ -1957,8 +1962,8 @@ static void gateVignetteSite()
         const float lin = 0.02f * std::pow(1.5f, static_cast<float>(k));
         const float g = vignGain(3, 5, W, H, pr);     // a deep corner pixel
         float aR, aG, aB, bR, bG, bB;
-        lookLinear(lin, lin, lin, 0, 0, 0, g,   pr, aR, aG, aB);
-        lookLinear(g * lin, g * lin, g * lin, 0, 0, 0, 1.0f, pr, bR, bG, bB);
+        lookLinear(lin, lin, lin, 0, 0, 0, g,   pr, nullptr, aR, aG, aB);
+        lookLinear(g * lin, g * lin, g * lin, 0, 0, 0, 1.0f, pr, nullptr, bR, bG, bB);
         maxErr = std::fmax(maxErr, std::fabs(aR - bR));
     }
     check(maxErr < 1e-6f, "G33 corner == centre with pre-scaled scene light",
@@ -2184,7 +2189,7 @@ static void gateWeaveScopesPinned()
         for (int x = 0; x < W; ++x) {
             float sr, sg, sb;
             const bool inScope =
-                hdScopePixel(x, y, W, H, pr, zstats.data(), sr, sg, sb) ||
+                hdScopePixel(x, y, W, H, pr, nullptr, zstats.data(), sr, sg, sb) ||
                 densityScopePixel(x, y, W, H, pr, zstats.data(), sr, sg, sb);
             if (!inScope) continue;
             scopePix++;
@@ -2323,9 +2328,9 @@ static void gateVignetteParadeAndBloomView()
     pr.profile.vignAmount = 1.0f; pr.profile.vignField = 45.0f;
     pr.scopeDensity = 1;
     std::vector<uint32_t> withV(SPEAK_STATS_UINTS), blind(SPEAK_STATS_UINTS);
-    computeStats(src.data(), nullptr, nullptr, W, H, pr, withV.data());
+    computeStats(src.data(), nullptr, nullptr, W, H, pr, nullptr, withV.data());
     SpeakParams pr0 = pr; pr0.profile.vignAmount = 0.0f;
-    computeStats(src.data(), nullptr, nullptr, W, H, pr0, blind.data());
+    computeStats(src.data(), nullptr, nullptr, W, H, pr0, nullptr, blind.data());
     int diff = 0;
     for (int k = 0; k < SPEAK_WF_COLS * SPEAK_WF_ROWS * 3; ++k)
         if (withV[SPEAK_STATS_WF + k] != blind[SPEAK_STATS_WF + k]) diff++;

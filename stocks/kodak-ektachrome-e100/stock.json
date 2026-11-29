@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "id": "kodak-ektachrome-e100",
+  "label": "Kodak Ektachrome E100",
+  "kind": "reversal",
+  "print": null,
+  "print_lo": -4.11707872617993,
+  "print_hi": 1.8829212738200707,
+  "lut_size": 33,
+  "lut_dtype": "float16",
+  "lut_byte_order": "little",
+  "lut_axis_order": "r_fastest",
+  "lut_channels": 3,
+  "lut_value": "print_log_exposure",
+  "value_bias": -1.1170787261799295,
+  "lut_input": "dwg_di",
+  "slots": {
+    "under": "neg_under.bin",
+    "normal": "neg_normal.bin",
+    "over": "neg_over.bin"
+  },
+  "slot_contrast": {
+    "under": 0.85,
+    "normal": 1.0,
+    "over": 1.15
+  },
+  "push_range": [
+    -2.0,
+    2.0
+  ],
+  "printer_lights": "none",
+  "view": "view.bin",
+  "view_lut_size": 41,
+  "view_lut_input": "print_log_exposure normalized by (x - print_lo) / (print_hi - print_lo)",
+  "view_lut_value": "dwg_di",
+  "data_source": "approximate digitization of manufacturer technical data (Kodak Alaris technical data E-4000 'KODAK PROFESSIONAL EKTACHROME Film E100' (August 2018, revised 8-18), curves read from the PDF's vector paths (characteristic curves page 3, spectral sensitivity and spectral dye density page 4)); not supplied or endorsed by the manufacturer",
+  "granularity": {
+    "status": "measured",
+    "rms_x1000": 8.0,
+    "metric": "diffuse RMS granularity x 1000 at diffuse visual density 1.0 (48 um aperture)",
+    "source": "data sheet single published value"
+  },
+  "fixer": {
+    "profile": "kodak-ektachrome-e100",
+    "grey_balance": "off",
+    "lab_scan_look": "off"
+  }
+}
