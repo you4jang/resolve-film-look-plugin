@@ -35,7 +35,7 @@ DaVinci Resolve용 오픈소스 필름 룩 OpenFX 플러그인입니다. Resolve
 
 | 플랫폼 | 상태 |
 | --- | --- |
-| macOS (Apple Silicon, Metal) | 빌드와 자동 테스트(CPU 게이트, Metal·OpenCL parity, describe)를 확인했습니다(Apple M3 Pro). 0.2.0을 Resolve 안에서 실행한 검증은 아직 하지 않았습니다. 기반인 Speak 원본은 Resolve 21 무료판에서 로드·재생을 확인했습니다 |
+| macOS (Apple Silicon, Metal) | 빌드와 자동 테스트(CPU 게이트, Metal·OpenCL parity, describe)를 확인했습니다(Apple M3 Pro). 0.2.0은 Resolve 21.2 무료판에서 로드와 파라미터 그룹 구성(1~6), 화면 출력을 확인했습니다 |
 | macOS (Intel) | universal 바이너리(x86_64 포함)로 빌드하지만 실행은 검증하지 않았습니다 |
 | Windows | GitHub Actions에서 빌드와 번들 조립만 확인했습니다. Resolve에서 실행은 검증하지 않았습니다 |
 | Linux | `plugin/Makefile`에 빌드 설정은 있지만 빌드·실행 모두 검증하지 않았습니다 |
