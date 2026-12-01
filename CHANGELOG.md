@@ -1,5 +1,23 @@
 # 변경 기록
 
+## v0.2.0 (2026-12-01)
+
+모던 필름 룩으로 범위를 좁혔습니다. 최신 필름(Kodak Vision3 등)으로 찍고 깨끗하게 스캔한 영화의 색감과 톤만 남기고, 옛날 필름 느낌을 내던 기능은 UI·프리셋·CPU/Metal/OpenCL 커널·테스트에서 코드째 뺐습니다. 플러그인 버전은 OFX 기준 0.2입니다.
+
+### 뺀 기능
+
+- 그레인(Grain, Size, Roughness, Softness, Colour)과 Film Gauge 프리셋, 스톡 그레인 계수
+- 할레이션, 블룸·Veiling Floor, 비네팅, 색수차, gate weave, flicker
+- 그레인 매트(Matte Source, Matte Floor, Hush 연동 key 입력)와 Setup Guide 화면
+- 할레이션·그레인·블룸 분리 보기(View)
+- Look 프리셋 16mm Documentary, Super 8 Home Movie(그레인·흔들림이 핵심인 빈티지 프리셋)
+
+### 바뀐 것
+
+- 파라미터 그룹이 Look, Input / Output, Stock, Develop / Finish, Diffusion(Softening만), Inspect 6개가 됐습니다.
+- 남은 Look 프리셋 6종은 스톡, Exposure, Push / Pull, Softening만 씁니다. 18% 회색 출력은 이전과 같습니다.
+- 색·톤 경로의 출력은 이전 빌드와 비트 단위로 같습니다(`test_stock`의 M1·M2 골든 해시, `test_speak`의 G58a 해시로 확인).
+
 ## v0.1.0 (2026-11-29)
 
 첫 공개 버전입니다. [Speak](https://github.com/amateurmenace/Speak) v1.0.0(MIT)을 바탕으로 했습니다. macOS(Apple Silicon, Metal)에서 빌드와 테스트를 확인했고, Windows는 빌드만 확인했습니다. 플러그인 버전은 OFX 기준 0.1입니다.

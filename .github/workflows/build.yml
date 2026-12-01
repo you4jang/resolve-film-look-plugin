@@ -23,8 +23,6 @@ jobs:
           ./test_speak_macbeth
           c++ -O2 -std=c++14 -I../plugin test_speak_split.cpp -o test_speak_split
           ./test_speak_split
-          c++ -O2 -std=c++14 -I../plugin proto_halation.cpp -o proto_halation
-          ./proto_halation
           c++ -O2 -std=c++14 -I../plugin test_stock.cpp -o test_stock
           ./test_stock
           c++ -O2 -std=c++14 -I../plugin test_colorspace.cpp -o test_colorspace

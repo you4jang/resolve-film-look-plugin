@@ -11,12 +11,13 @@
 // It also checks the externally visible identity (identifier, label, group,
 // description notice), that no CUDA render path is advertised, and the
 // ship defaults of Status Strip (off) and Input Color Space (Rec.709 G2.4),
-// the M1 grain surface, the M2 Film Stock / Push-Pull surface and the M3
-// controls (Exposure, Highlight Rebuild, Flicker, Softening, Chromatic
-// Aberration), and the M4 surface: the Look preset menu, the camera log
-// inputs, the ten-group layout with one enable per optical group, and every
-// look control's default and range against plugin/speak_looks.h (the table
-// the Look presets and test/test_looks.cpp use).
+// the M2 Film Stock / Push-Pull surface, the M3 controls (Exposure,
+// Highlight Rebuild, Softening), the M4 surface (the Look preset menu, the
+// camera log inputs, the six-group layout) and every look control's default
+// and range against plugin/speak_looks.h (the table the Look presets and
+// test/test_looks.cpp use). The modern film look removed grain, halation,
+// bloom, vignette, chromatic aberration, gate weave, flicker, the film
+// gauges and the matte: none of those parameters may be defined.
 //
 // Build: c++ -O2 -std=c++14 -I../ofx/include test_describe.cpp -o test_describe
 // Run:   ./test_describe ../plugin/KeeKeeResolverFilmLook.ofx.bundle/Contents/MacOS/KeeKeeResolverFilmLook.ofx
@@ -479,27 +480,21 @@ int main(int argc, char** argv)
                   "statusStrip defaults to off");
             check(paramDefaultIs("inputColorSpace", kExpectInputCS),
                   "inputColorSpace defaults to Rec.709 (Gamma 2.4)");
-            // M1 grain surface: Grain runs 0..4 (1.0 = the Super 35
-            // reference), Grain Size reaches Super 8, Roughness / Softness
-            // exist at 0..1 defaulting to 0, Film Gauge lists six gauges.
-            check(paramDoubleIs("grainAmount", kOfxParamPropMin, 0.0) &&
-                  paramDoubleIs("grainAmount", kOfxParamPropMax, 4.0) &&
-                  paramDoubleIs("grainAmount", kOfxParamPropDisplayMax, 4.0),
-                  "grainAmount range is 0..4");
-            check(paramDoubleIs("grainSize", kOfxParamPropMax, 1.5),
-                  "grainSize reaches 1.5% of height (Super 8)");
-            check(paramDoubleIs("grainRough", kOfxParamPropDefault, 0.0) &&
-                  paramDoubleIs("grainRough", kOfxParamPropMax, 1.0),
-                  "grainRough exists, 0..1, default 0");
-            check(paramDoubleIs("grainSoft", kOfxParamPropDefault, 0.0) &&
-                  paramDoubleIs("grainSoft", kOfxParamPropMax, 1.0),
-                  "grainSoft exists, 0..1, default 0");
-            check(paramDoubleIs("grainColor", kOfxParamPropDefault, 0.3) &&
-                  paramDoubleIs("grainColor", kOfxParamPropMin, 0.0) &&
-                  paramDoubleIs("grainColor", kOfxParamPropMax, 1.0),
-                  "grainColor exists, 0..1, default 0.3");
-            check(paramOptionCount("formatPreset") == 7 && paramDefaultIs("formatPreset", 0),
-                  "Film Gauge lists (leave as set) + 6 gauges, default leave");
+            // The modern film look: the removed modules leave no parameter.
+            {
+                const char* gone[] = {
+                    "grainAmount", "grainSize", "grainRough", "grainSoft", "grainColor", "enableGrain",
+                    "formatPreset", "matteSource", "grainMatte", "grainMatteFloor",
+                    "enableHalation", "halAmount", "halRadius", "halThresh",
+                    "bloomAmount", "bloomRadius", "bloomVeil",
+                    "enableOptics", "vignAmount", "vignField", "chromaAb",
+                    "enableTemporal", "weaveAmount", "weaveSpeed", "flickerAmount", "flickerSpeed",
+                    "grpHalation", "grpGrain", "grpOptics", "grpTemporal",
+                };
+                std::string still;
+                for (const char* g : gone) if (paramIndex(g) >= 0) still += std::string(g) + " ";
+                check(still.empty(), "no grain / halation / bloom / optics / temporal / matte parameter is defined", still);
+            }
             // M2 stock surface: Film Stock = Parametric + 12 stocks, default
             // Parametric (identity at default holds), and Push / Pull in stops
             // over Fixer's slot range.
@@ -515,16 +510,13 @@ int main(int argc, char** argv)
                   paramDoubleIs("pushPull", kOfxParamPropMin, -2.0) &&
                   paramDoubleIs("pushPull", kOfxParamPropMax, 2.0),
                   "pushPull exists, -2..+2 stops, default 0");
-            // M3 surface: every new control exists with its range and an
-            // identity default (Flicker Speed's 1 is inert while Flicker is 0).
+            // M3 surface: every control exists with its range and an
+            // identity default.
             struct M3Param { const char* name; double def, mn, mx; };
             const M3Param m3[] = {
                 { "exposure",         0.0, -4.0, 4.0 },
                 { "highlightRebuild", 0.0,  0.0, 5.0 },
-                { "flickerAmount",    0.0,  0.0, 0.5 },
-                { "flickerSpeed",     1.0, 0.25, 4.0 },
                 { "soften",           0.0,  0.0, 1.0 },
-                { "chromaAb",         0.0,  0.0, 1.0 },
             };
             for (const M3Param& q : m3) {
                 char what[160];
@@ -537,12 +529,12 @@ int main(int argc, char** argv)
                   "Highlight Rebuild hint says it invents detail the source does not hold");
 
             // ---- M4 ----
-            // Look preset menu: (leave as set) + 8 presets + Reset (neutral).
-            check(paramOptionCount("lookPreset") == 10 && paramDefaultIs("lookPreset", 0),
-                  "Look lists (leave as set) + 8 presets + Reset, default leave");
+            // Look preset menu: (leave as set) + 6 presets + Reset (neutral).
+            check(paramOptionCount("lookPreset") == 8 && paramDefaultIs("lookPreset", 0),
+                  "Look lists (leave as set) + 6 presets + Reset, default leave");
             check(paramOptionIs("lookPreset", 1, "35mm Tungsten Night") &&
-                  paramOptionIs("lookPreset", 8, "Subtle Finish") &&
-                  paramOptionIs("lookPreset", 9, "Reset (neutral)"),
+                  paramOptionIs("lookPreset", 6, "Subtle Finish") &&
+                  paramOptionIs("lookPreset", 7, "Reset (neutral)"),
                   "Look option labels (35mm Tungsten Night, Subtle Finish, Reset (neutral))");
             check(paramHintHas("lookPreset", "not affiliated with or endorsed by Kodak"),
                   "Look hint carries the no-affiliation notice");
@@ -557,15 +549,14 @@ int main(int argc, char** argv)
                   "camera log inputs appended at 5..9, Rec.709 stays at 1");
             check(paramLabelHas("highlightRebuild", "Highlight Rebuild (experimental)"),
                   "Highlight Rebuild is labelled (experimental)");
-            // The ten groups, in order, and where the controls live.
-            const char* groups[10] = { "grpLook", "grpIO", "grpStock", "grpDevelop", "grpHalation",
-                                       "grpGrain", "grpDiffusion", "grpOptics", "grpTemporal", "grpInspect" };
+            // The six groups, in order, and where the controls live.
+            const char* groups[6] = { "grpLook", "grpIO", "grpStock", "grpDevelop", "grpDiffusion", "grpInspect" };
             bool order = true;
-            for (int k = 0; k < 10; ++k) {
+            for (int k = 0; k < 6; ++k) {
                 const int at = paramIndex(groups[k]);
                 order = order && at >= 0 && (k == 0 || at > paramIndex(groups[k - 1]));
             }
-            check(order, "ten groups defined in the DESIGN 7 order (Look .. Inspect)");
+            check(order, "six groups defined in the DESIGN 7 order (Look .. Inspect)");
             struct Home { const char* param; const char* group; };
             const Home homes[] = {
                 { "lookPreset", "grpLook" }, { "strength", "grpLook" },
@@ -574,21 +565,15 @@ int main(int argc, char** argv)
                 { "stockPreset", "grpStock" }, { "contrast", "grpStock" },
                 { "pushPull", "grpDevelop" }, { "printerR", "grpDevelop" }, { "subSat", "grpDevelop" },
                 { "enableSplit", "grpDevelop" }, { "splitHighB", "grpDevelop" },
-                { "enableHalation", "grpHalation" }, { "halAmount", "grpHalation" }, { "halThresh", "grpHalation" },
-                { "enableGrain", "grpGrain" }, { "formatPreset", "grpGrain" }, { "grainAmount", "grpGrain" },
-                { "matteSource", "grpGrain" }, { "grainMatteFloor", "grpGrain" },
-                { "enableDiffusion", "grpDiffusion" }, { "bloomAmount", "grpDiffusion" }, { "soften", "grpDiffusion" },
-                { "enableOptics", "grpOptics" }, { "vignAmount", "grpOptics" }, { "chromaAb", "grpOptics" },
-                { "enableTemporal", "grpTemporal" }, { "weaveAmount", "grpTemporal" }, { "flickerAmount", "grpTemporal" },
+                { "enableDiffusion", "grpDiffusion" }, { "soften", "grpDiffusion" },
                 { "viewMode", "grpInspect" }, { "statusStrip", "grpInspect" }, { "scopeHD", "grpInspect" },
             };
             std::string wrong;
             for (const Home& h : homes)
                 if (paramParent(h.param) != h.group) wrong += std::string(h.param) + " ";
-            check(wrong.empty(), "each control sits in its M4 group", wrong);
-            check(paramDefaultIs("enableHalation", 0) && paramDefaultIs("enableDiffusion", 0) &&
-                  paramDefaultIs("enableOptics", 0) && paramDefaultIs("enableTemporal", 0),
-                  "one enable per optical group (Halation, Diffusion, Optics, Temporal), default off");
+            check(wrong.empty(), "each control sits in its group", wrong);
+            check(paramDefaultIs("enableDiffusion", 0), "Enable Diffusion defaults off");
+            check(paramOptionCount("viewMode") == 3, "View lists Result / Split / Input only");
             // Every look control's default and range is speak_looks.h's.
             std::string drift;
             for (int k = 0; k < speaklook::kFieldCount; ++k) {

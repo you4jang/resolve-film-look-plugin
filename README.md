@@ -1,24 +1,24 @@
 # KeeKee Resolver Film Look
 
-DaVinci Resolve용 오픈소스 필름 룩 OpenFX 플러그인입니다. Resolve 무료판에서 노드 하나로 필름 스톡의 색과 톤, 할레이션, 그레인, 디퓨전, 렌즈·시간 특성을 적용합니다. AI로 만든 Rec.709 영상에 필름 질감을 입히는 용도를 우선으로 기본값과 프리셋을 정했습니다.
+DaVinci Resolve용 오픈소스 필름 룩 OpenFX 플러그인입니다. Resolve 무료판에서 노드 하나로 최신 필름 영화의 색감과 톤을 적용합니다. 요즘 필름(Kodak Vision3)으로 찍고 깨끗하게 스캔한 **모던 필름 룩**이 목표라, 그레인·할레이션·흔들림 같은 옛날 필름 흔적은 넣지 않습니다. AI로 만든 Rec.709 영상을 우선으로 기본값과 프리셋을 정했습니다.
 
 - Resolve에 보이는 이름: **KeeKee Resolver Film Look** (Effects > OpenFX > KeeKee)
-- 버전: 0.1.0 ([CHANGELOG.md](CHANGELOG.md))
+- 버전: 0.2.0 ([CHANGELOG.md](CHANGELOG.md))
 - 라이선스: MIT ([LICENSE](LICENSE), [NOTICE](NOTICE))
 - 기반: [Speak](https://github.com/amateurmenace/Speak) v1.0.0 (MIT), 스톡 데이터는 [AllastorV/Fixer](https://github.com/AllastorV/Fixer) (Apache 2.0)
 
 ## 주요 기능
 
-- **Look 프리셋 8종:** 35mm Tungsten Night, 35mm Daylight, 16mm Documentary, Super 8 Home Movie, Portrait Soft, Slide Vivid, Mono Classic, Subtle Finish. 고르면 관련 값을 한꺼번에 써 주고, 이후에는 자유롭게 조정할 수 있습니다. `Reset (neutral)`로 모든 값을 기본값으로 되돌릴 수 있습니다.
+- **Look 프리셋 6종:** 35mm Tungsten Night, 35mm Daylight, Portrait Soft, Slide Vivid, Mono Classic, Subtle Finish. 고르면 관련 값을 한꺼번에 써 주고, 이후에는 자유롭게 조정할 수 있습니다. `Reset (neutral)`로 모든 값을 기본값으로 되돌릴 수 있습니다.
 - **필름 스톡 12종:** 네거 → printer light → 프린트로 이어지는 2단계 모델을 테이블로 구워 넣었습니다. Push / Pull과 printer light를 조정할 수 있습니다.
 - **입력 색공간:** Rec.709 (Gamma 2.4, 기본값), DaVinci Wide Gamut / Intermediate, DWG Linear, ACEScct, Linear, 카메라 log 5종(ARRI LogC3·LogC4, Sony S-Log3, Apple Log, Blackmagic Film Gen 5).
-- **그레인:** 농도 영역 그레인, Film Gauge 프리셋(Super 8~65mm), 거칠기·부드러움·컬러 조절.
-- **할레이션, 블룸, 소프트닝, 비네팅, 색수차, gate weave, flicker**
+- **소프트닝:** AI 영상처럼 지나치게 선명한 화면을 약하게 흐립니다.
+- **넣지 않는 것:** 그레인, 할레이션, 블룸, 비네팅, 색수차, gate weave, flicker는 v0.2.0에서 코드째 뺐습니다.
 - **Highlight Rebuild (실험 기능):** Rec.709 소스의 잘린 하이라이트 범위를 추정해 넓힙니다. 원본에 없는 정보를 만드는 처리라 클립마다 결과가 다를 수 있습니다.
 - 처음 넣었을 때는 입력이 그대로 나옵니다(모든 효과의 기본값이 0).
 - 렌더 backend: CPU, Metal(macOS), OpenCL
 
-파라미터별 설명, 프리셋 값, 스톡 그레인 계수는 [docs/USAGE.md](docs/USAGE.md)에 정리했습니다.
+파라미터별 설명과 프리셋 값은 [docs/USAGE.md](docs/USAGE.md)에 정리했습니다.
 
 ## 필름 스톡
 
@@ -29,13 +29,13 @@ DaVinci Resolve용 오픈소스 필름 룩 OpenFX 플러그인입니다. Resolve
 | 리버설 | Kodak Ektachrome E100 | 없음(슬라이드를 직접 봄) |
 | 흑백 | Kodak Tri-X 400 | Ilford Multigrade IV RC |
 
-> 제조사와 관계없는 참고용 에뮬레이션입니다. 스톡 데이터는 제조사가 공개한 technical data를 디지타이즈한 근사값이며, Kodak, Fujifilm, Ilford가 제공하거나 보증한 것이 아닙니다. 스톡 이름은 어떤 자료로 계산했는지 설명하는 용도로만 씁니다. 할레이션 강도, 그레인 계수, 프리셋 값은 측정값이 아니라 직접 정한 모델 값입니다.
+> 제조사와 관계없는 참고용 에뮬레이션입니다. 스톡 데이터는 제조사가 공개한 technical data를 디지타이즈한 근사값이며, Kodak, Fujifilm, Ilford가 제공하거나 보증한 것이 아닙니다. 스톡 이름은 어떤 자료로 계산했는지 설명하는 용도로만 씁니다. 프리셋 값은 측정값이 아니라 직접 정한 모델 값입니다.
 
 ## 플랫폼 지원
 
 | 플랫폼 | 상태 |
 | --- | --- |
-| macOS (Apple Silicon, Metal) | 빌드와 자동 테스트(CPU 게이트, Metal·OpenCL parity, describe)를 확인했습니다(Apple M3 Pro). 0.1.0을 Resolve 안에서 실행한 검증은 아직 하지 않았습니다. 기반인 Speak 원본은 Resolve 21 무료판에서 로드·재생을 확인했습니다 |
+| macOS (Apple Silicon, Metal) | 빌드와 자동 테스트(CPU 게이트, Metal·OpenCL parity, describe)를 확인했습니다(Apple M3 Pro). 0.2.0을 Resolve 안에서 실행한 검증은 아직 하지 않았습니다. 기반인 Speak 원본은 Resolve 21 무료판에서 로드·재생을 확인했습니다 |
 | macOS (Intel) | universal 바이너리(x86_64 포함)로 빌드하지만 실행은 검증하지 않았습니다 |
 | Windows | GitHub Actions에서 빌드와 번들 조립만 확인했습니다. Resolve에서 실행은 검증하지 않았습니다 |
 | Linux | `plugin/Makefile`에 빌드 설정은 있지만 빌드·실행 모두 검증하지 않았습니다 |
@@ -82,19 +82,19 @@ DaVinci Resolve용 오픈소스 필름 룩 OpenFX 플러그인입니다. Resolve
 
 ### macOS: 릴리스 zip을 받은 경우
 
-릴리스 zip(`KeeKeeResolverFilmLook-0.1.0-macOS-unsigned.zip`)은 Apple 서명·notarization을 하지 않은 빌드입니다. 그대로 설치하면 macOS가 플러그인을 차단하므로, 압축을 푼 뒤 차단 표시(quarantine)를 먼저 지워 주세요.
+릴리스 zip(`KeeKeeResolverFilmLook-0.2.0-macOS-unsigned.zip`)은 Apple 서명·notarization을 하지 않은 빌드입니다. 그대로 설치하면 macOS가 플러그인을 차단하므로, 압축을 푼 뒤 차단 표시(quarantine)를 먼저 지워 주세요.
 
-1. zip을 풀면 `KeeKeeResolverFilmLook-0.1.0-macOS-unsigned` 폴더가 생깁니다.
+1. zip을 풀면 `KeeKeeResolverFilmLook-0.2.0-macOS-unsigned` 폴더가 생깁니다.
 2. 터미널에서 차단 표시를 지웁니다. 경로는 압축을 푼 위치에 맞게 바꿔 주세요.
 
    ```sh
-   xattr -dr com.apple.quarantine ~/Downloads/KeeKeeResolverFilmLook-0.1.0-macOS-unsigned
+   xattr -dr com.apple.quarantine ~/Downloads/KeeKeeResolverFilmLook-0.2.0-macOS-unsigned
    ```
 
 3. 번들을 `/Library/OFX/Plugins`에 복사합니다. 관리자 암호를 묻습니다.
 
    ```sh
-   cd ~/Downloads/KeeKeeResolverFilmLook-0.1.0-macOS-unsigned
+   cd ~/Downloads/KeeKeeResolverFilmLook-0.2.0-macOS-unsigned
    sudo mkdir -p /Library/OFX/Plugins
    sudo rm -rf /Library/OFX/Plugins/KeeKeeResolverFilmLook.ofx.bundle
    sudo cp -R KeeKeeResolverFilmLook.ofx.bundle /Library/OFX/Plugins/
@@ -138,7 +138,7 @@ cmake --build build --config Release
 
 **릴리스 zip을 받은 경우** (GitHub Releases에 게시된 경우에만 해당)
 
-`KeeKeeResolverFilmLook-0.1.0-Windows-untested.zip`을 풀고 `Install KeeKee Resolver Film Look (Windows).bat`를 실행하거나, `KeeKeeResolverFilmLook.ofx.bundle` 폴더를 위 경로에 복사해 주세요. zip 안의 `INSTALL-WINDOWS.txt`에 자세한 방법이 있습니다.
+`KeeKeeResolverFilmLook-0.2.0-Windows-untested.zip`을 풀고 `Install KeeKee Resolver Film Look (Windows).bat`를 실행하거나, `KeeKeeResolverFilmLook.ofx.bundle` 폴더를 위 경로에 복사해 주세요. zip 안의 `INSTALL-WINDOWS.txt`에 자세한 방법이 있습니다.
 
 ### 플러그인이 목록에 보이지 않을 때
 
@@ -210,7 +210,6 @@ cd test
 c++ -O2 -std=c++14 -I../plugin test_speak.cpp -o test_speak && ./test_speak
 c++ -O2 -std=c++14 -I../plugin test_speak_macbeth.cpp -o test_speak_macbeth && ./test_speak_macbeth
 c++ -O2 -std=c++14 -I../plugin test_speak_split.cpp -o test_speak_split && ./test_speak_split
-c++ -O2 -std=c++14 -I../plugin proto_halation.cpp -o proto_halation && ./proto_halation
 
 # 스톡 LUT (Fixer 대비 정확도), 카메라 log 입력 (colour-science 기준값), Look 프리셋
 c++ -O2 -std=c++14 -I../plugin test_stock.cpp -o test_stock && ./test_stock
@@ -234,8 +233,8 @@ c++ -O2 -std=c++14 -I../ofx/include test_describe.cpp -o test_describe
 ```
 
 - `test_colorspace`는 카메라 log 입력의 전달 함수, 18% 회색 코드값, 색역 변환을 `test/fixtures/colorspace_ref.h`와 대조합니다. 기준값은 `tools/colorspace/make_colorspace_fixture.py`가 colour-science로 계산합니다.
-- `test_looks`는 프리셋 값이 파라미터 범위 안에 있는지, 스톡·게이지 조합, 18% 회색 출력, 게이지별 그레인 크기 순서, Reset (neutral)의 입력 보존을 확인합니다.
-- `test_describe`는 플러그인 식별자, 파라미터 그룹 구성, 기본값과 범위가 `plugin/speak_looks.h`와 같은지 확인합니다.
+- `test_looks`는 프리셋 값이 파라미터 범위 안에 있는지, 스톡·소프트닝 조합, 18% 회색 출력, 평평한 회색이 평평하게 유지되는지(노이즈 없음), Reset (neutral)의 입력 보존을 확인합니다.
+- `test_describe`는 플러그인 식별자, 파라미터 그룹 구성, 기본값과 범위가 `plugin/speak_looks.h`와 같은지, 뺀 기능의 파라미터가 남아 있지 않은지 확인합니다.
 - Apple의 OpenCL 런타임에서는 atomics 문제로 일부 스코프 케이스가 SKIP으로 표시됩니다. 테스트 실패가 아닙니다.
 
 Python 도구(`tools/`)는 Python 3.12와 colour-science가 필요합니다. 환경 준비는 [tools/bake/README.md](tools/bake/README.md)를 참고해 주세요. lint는 `ruff check tools`입니다.
@@ -246,7 +245,7 @@ Python 도구(`tools/`)는 Python 3.12와 colour-science가 필요합니다. 환
 ./build_release.sh
 ```
 
-플러그인을 다시 빌드하고 ad-hoc 서명한 뒤 `release/KeeKeeResolverFilmLook-0.1.0-macOS-unsigned.zip`을 만듭니다. Apple Developer ID 서명과 notarization은 하지 않습니다. zip에는 번들, 설치 스크립트, README, USAGE, CHANGELOG, LICENSE, NOTICE, licenses/가 들어갑니다.
+플러그인을 다시 빌드하고 ad-hoc 서명한 뒤 `release/KeeKeeResolverFilmLook-0.2.0-macOS-unsigned.zip`을 만듭니다. Apple Developer ID 서명과 notarization은 하지 않습니다. zip에는 번들, 설치 스크립트, README, USAGE, CHANGELOG, LICENSE, NOTICE, licenses/가 들어갑니다.
 
 ## 라이선스와 고지
 

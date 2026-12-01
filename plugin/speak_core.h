@@ -498,90 +498,10 @@ static inline void setDyeCoupler(SpeakProfile& p, float amount)
 }
 
 // ---------------------------------------------------------------------------
-// HALATION (Phase 4) — Speak's first spatial module.
-//
-// THE PHYSICS, AND WHY THE INJECTION POINT IS WHERE IT IS.
-// Light focused by the lens passes THROUGH the emulsion, reflects off the
-// base/air interface, and re-enters the emulsion displaced sideways. Therefore:
-//   * the SOURCE of the scattering light is the SCENE image on the emulsion;
-//   * what the scattered light ADDS TO is the negative's EXPOSURE H;
-//   * exposure is additive in linear light (photons add).
-// So H_c'(x) = H_c(x) + amount * w_c * (PSF * excess(H_c))(x), and the WHOLE
-// negative -> printer -> print cascade then sees H'. The print's shoulder is
-// what compresses the halo, which is why the halo self-limits and goes
-// white-hot in its core instead of pumping unbounded red (test/proto_halation).
-//
-// There is NO halation injection between the negative and the print. The print's
-// exposure is 10^-Dneg (chainDensity, above): it is BRIGHT where the SCENE was
-// DARK, so a highlight-driven injection there DARKENS highlight edges instead of
-// haloing them — measured, a bright disc inverts 8.056 -> 0.007. (Scatter in the
-// optical printer, and the print stock's own halation, ARE gap-sited; they are
-// real but different phenomena with the opposite polarity, and are not this
-// module.) toneChannel/chainDensity/hdCurve are therefore untouched by halation.
-//
-// WHY IT IS RED, AND WHAT THAT CLAIM IS WORTH. The light that reaches the base
-// has already been depleted of blue and green — by the yellow filter layer and
-// the upper emulsion layers — and the red-sensitive layer sits closest to the
-// base. That MECHANISM is published sensitometry. The specific {1, 0.30, 0.10}
-// ratio is NOT: it is our MODELLED DEFAULT for it, gated by H3/H4 in
-// test/proto_halation.cpp rather than cited to anyone. It is not a user control,
-// and no shipping hint attributes it to a stock or to a measurement.
-// (An earlier revision called these "Beer-Lambert-shaped, published AH
-// behaviour" with no citation — that fitted a made-up ratio and then cited
-// Beer-Lambert for it, and is withdrawn. Nor is this the eye's glare-spread
-// function: Vos & van den Berg / CIE 135 model corneal and lens scatter in
-// degrees of visual angle for a human observer. Citing them for base reflection
-// in an emulsion would be laundering a different physical system's authority.)
-//
-// The weight is applied PER CHANNEL to that channel's OWN scattered light.
-// Collapsing RGB to a luminous mean and tinting it red — what the prototype
-// originally did, and what the arm could not see — lets BLUE photons manufacture
-// a RED halo (measured: a (0,0,2.0) source got a red scatter 10x its blue).
-// Gated by H3/H4 in test/proto_halation.cpp.
+// SCATTER PYRAMID — the multi-scale blur machinery the Softening module reads.
+// An energy-normalized decimate / accumulate pyramid; see SpeakParams.h for
+// why it is a pyramid (flat cost in radius) and why MINDIM must bind.
 // ---------------------------------------------------------------------------
-static const float kHalWeight[3] = { 1.0f, 0.30f, 0.10f };
-
-// The scatter source in scene-linear light, one channel. Pure, so the pyramid
-// builder and the tests call the exact same function.
-static inline float halExcess(float lin, float thresh)
-{
-    const float l = lin < 0.0f ? 0.0f : lin;
-    return l > thresh ? (l - thresh) : 0.0f;
-}
-
-// Effective halation amount: 0 unless the Halation group is on (M4). Callers ALSO gate
-// on the tone spine — halation re-exposes the NEGATIVE, so with no spine there
-// is no negative, and injecting scatter into linear with no curve downstream is
-// EXACTLY the end-chain overlay the control arm rejected. The UI disables the
-// controls when Film Tone is off and says why.
-static inline float halAmountOf(const SpeakParams& pr)
-{
-    return (pr.enableHalation != 0) ? pr.profile.halAmount : 0.0f;
-}
-
-// Halation spreads a fixed distance in mm on the film, so its radius is
-// FORMAT-relative: sigma scales with frame height, never with pixel count. This
-// is what makes the look survive a proxy/full-res switch (measured: the halo
-// profile matches to ~1% across a 4x resolution change, G16).
-//
-// KNOWN AND MEASURED LIMIT, stated rather than papered over: the halo's actual
-// half-width tracks this sigma closely once sigma is well resolved (HWHM/sigma
-// = 0.93..1.00 above ~20 px) but UNDERSIZES below that, down to ~0.6x at a
-// sigma of ~1 px — a pyramid cannot represent a halo a few pixels wide. There is
-// also a ~8% ripple as the target level slides between octaves. Neither is
-// visible in use, and the Radius hint promises a percentage of frame height, not
-// an exact half-width. Pinned by G13.
-static inline float halSigmaPx(int H, const SpeakParams& pr)
-{
-    const float s = pr.profile.halRadius * 0.01f * static_cast<float>(H);
-    return s < SPEAK_HAL_SIGMA_MIN ? SPEAK_HAL_SIGMA_MIN : s;
-}
-// Halation re-exposes the NEGATIVE, so it needs one: the Parametric spine
-// (Film Tone on) or the stock tables (Stock LUT mode), and strength > 0.
-static inline bool halActive(const SpeakParams& pr)
-{
-    return ((pr.enableTone != 0) || (pr.stockMode != 0)) && (pr.strength > 0.0f) && (halAmountOf(pr) > 0.0f);
-}
 
 // ---- pyramid geometry (identical arithmetic in all four backends) ----
 static inline int halLevelCount(int W, int H)
@@ -630,28 +550,12 @@ static inline float halLevelSigma(int L)
     return std::sqrt(0.25f * (q - 1.0f) + up);
 }
 
-// The mixture weights. Level L contributes a Gaussian of sigma_L ~ 2^(L-1); a
-// weighted sum over octaves is a MULTI-SCALE scatter — a bright core plus a wide
-// faint skirt — which a single Gaussian cannot produce at any sigma. Levels
-// tighter than the target fall off fast (kHalCoreFall); broader levels decay
-// slowly (kHalSkirtFall = 1 => weight halves per octave), which is the skirt.
-//
-// The tail this produces is a power law, by construction: at radius r the
-// dominant term is the level with sigma_L ~ r, contributing w_L/sigma_L^2 (a 2D
-// Gaussian's peak amplitude goes as 1/sigma^2). With w_L ~ 2^-d and sigma_L ~
-// 2^d that is 2^-d/4^d = 8^-d, and r ~ 2^d, so the contribution falls as r^-3 —
-// versus a Gaussian's exp(-r^2/2sigma^2). Measured against a matched-core
-// Gaussian in G14; kHalSkirtFall is a MODELLED DEFAULT, not a cited constant.
+// The mixture weights. Level L contributes a Gaussian of sigma_L ~ 2^(L-1);
+// levels tighter than the target fall off at coreFall octaves, broader ones at
+// skirtFall. Softening passes a steep skirt (kSoftSkirtFall), so the mixture
+// is a fine blur with no glow.
 static const float kHalCoreFall  = 3.0f;   // octaves tighter than target: fast cut
-static const float kHalSkirtFall = 1.0f;   // octaves broader: halve per octave
 
-// The fall rates are ARGUMENTS because two optics modules share this pyramid
-// machinery with different profiles: halation reads (kHalCoreFall,
-// kHalSkirtFall); bloom reads a broader skirt (its veiling floor is a frame-
-// mean term handled at normalization, not a level weight — see
-// buildBloomScatter). Halation's call sites pass its old constants verbatim,
-// so its arithmetic is bit-identical to the pre-bloom build (pinned by the
-// halation gates).
 static inline float halLevelWeight(int L, float sigmaTarget,
                                    float coreFall, float skirtFall)
 {
@@ -786,302 +690,6 @@ static inline void halAccumPixel(float* arena, int W, int H, int L, int nLev,
 }
 
 // ---------------------------------------------------------------------------
-// GRAIN (Phase 4) — the emulsion's own noise, and the Hush handoff.
-//
-// THE PHYSICS. Film grain is not additive video noise: the developed dye clouds
-// ARE the image, so their randomness is a fluctuation of DENSITY — which
-// multiplies the transmitted light (additive in density == multiplicative in
-// linear, the same identity the split-toning module rests on). And granularity
-// GROWS with density: more dye, more clouds, more fluctuation — which on a
-// POSITIVE print means the shadows are the loud end, exactly the "shadow-loud"
-// behaviour the design study measured on real footage. So:
-//     D_c' = D_c + amount * kGrainScale * sqrt(min(D_c, cap)) * n_c(x, y, frame)
-// applied per RGB DYE LAYER (film's layers are separate emulsions; how
-// independent their noise is, is the Colour control — see applyGrain) in the
-// density domain of the FINISHED look
-// (print-referred), then viewed back through 10^-D.
-//
-// The sqrt(D) shape is the published granularity-vs-density behaviour family
-// (Selwyn-style RMS granularity rising with density); the constant kGrainScale
-// and the cap are OUR MODELLED DEFAULTS, stated as such — no stock is named and
-// none was measured. Consequences that fall out of the physics rather than
-// being programmed in: paper white is grainless (D -> 0 => sigma -> 0), and the
-// multiplicative form means grain can never push a value negative.
-//
-// HONESTY NOTE, so nobody "fixes" this: multiplicative density noise has a
-// small POSITIVE exposure bias (Jensen: E[10^-(D+s*n)] > 10^-D), ~0.5*(s*ln10)^2
-// relative — ~0.2% at mid-gray at amount 0.5. Real film has the same bias for
-// the same reason. It is measured and bounded by gate G22, not removed.
-//
-// TEMPORAL BEHAVIOUR: independent every frame (the hash includes frameIndex).
-// Real grain boils; correlating it across frames reads as a dirty lens and was
-// explicitly killed in the design study. Gated (G21).
-//
-// THE HUSH HANDOFF (matteSource, v1.0 — SPEC-1.0 §1): when a matte source is
-// active, the matte keys the grain. Hush >= 3.7 with "Export Clean Matte to
-// Alpha" writes its clean-confidence matte — clamp((effN-1)/6, 0, 1), high
-// where the denoiser averaged deep (texture was flattened: put grain back),
-// low on the motion the gate protected (the real noise survives there: add
-// less on top). Speak reads the [0,1] value as-is; the calibration lives in
-// Hush. The source is EXPLICIT now:
-//   SPEAK_MATTE_OFF    grain uniform; conf never read (gated: G23).
-//   SPEAK_MATTE_KEY    the blue key wire. The plugin packs the key clip into
-//                      the src alpha this function receives as `conf`. If the
-//                      key is NOT wired, matteKeyMissing=1 and conf reads as 0
-//                      everywhere — absence means absence, grain sits at the
-//                      Floor. v0.3's silent fall-through to the incoming alpha
-//                      (opaque on the color page => full grain, floor ignored)
-//                      is the bug this replaced; never restore it.
-//   SPEAK_MATTE_ALPHA  the incoming image alpha, opt-in (Fusion / in-band).
-// grainMatteFloor is the amount kept where the matte is 0. Consume-on-use:
-// any active source forces the OUTPUT alpha opaque (maskExternal) — the matte
-// never rides past its consumer.
-//
-// THE M1 REFERENCE (a MODELLED level, not a measured stock). grainAmount 1.0
-// is the Super 35 gauge: at 1080p, Rec.709 Gamma 2.4 in, uniform 18% gray,
-// Neutral Film Tone at strength 1, working-space out, the Super 35 pitch, the
-// output code values carry an RMS of 0.012 per channel (~3 of 255). That is
-// what kGrainScale is tuned to (gate G49). The slider runs 0..4 so smaller
-// gauges (whose presets write amounts up to ~3.4) and a heavy look fit.
-// Measured before M1 at the same condition: 0.0105 (kGrainScale 0.045) — the
-// RMS was never lost to the 1 px floor (every field here is variance-
-// normalized, so the RMS does not depend on the pitch); the slider ceiling
-// of 1.0 was the limit.
-// ---------------------------------------------------------------------------
-static const float kGrainScale = 0.0513f; // sigma_D at D=1, amount=1 (modelled default; G49)
-static const float kGrainDCap  = 4.0f;    // density cap feeding sqrt (deep-shadow safety)
-
-// Integer hash noise in [-1,1] — TEXTUALLY Hush's hashNoise (nr_core.h): pure
-// uint32 math, identical on CPU/Metal/OpenCL by construction.
-static inline float grainHash(uint32_t ix, uint32_t iy, uint32_t f, uint32_t ch)
-{
-    uint32_t h = ix * 374761393u + iy * 668265263u + f * 2246822519u + ch * 3266489917u;
-    h = (h ^ (h >> 13)) * 1274126177u;
-    h ^= h >> 16;
-    return (static_cast<float>(h & 0xFFFFFFu) / 16777215.0f) * 2.0f - 1.0f;
-}
-
-// Variance-normalized bilinear value noise at a lattice of pitch `size` px.
-// Plain bilinear value noise has a 4:1 VARIANCE ripple between lattice nodes
-// and cell centres (sum of squared weights: 1.0 at a node, 0.25 mid-cell),
-// which reads as a periodic grid stamped on the grain — the same class of
-// artefact G18 caught on the halation pyramid. Dividing by sqrt(sum w^2) makes
-// the variance constant everywhere; the field is still continuous and still
-// lowpass at the lattice scale.
-static inline float grainLattice(float x, float y, float size, uint32_t f, uint32_t ch)
-{
-    const float gx = x / size, gy = y / size;
-    const int ix = static_cast<int>(std::floor(gx)), iy = static_cast<int>(std::floor(gy));
-    const float tx = gx - static_cast<float>(ix), ty = gy - static_cast<float>(iy);
-    const float w00 = (1.0f - tx) * (1.0f - ty), w10 = tx * (1.0f - ty);
-    const float w01 = (1.0f - tx) * ty,          w11 = tx * ty;
-    const float n = w00 * grainHash(static_cast<uint32_t>(ix),     static_cast<uint32_t>(iy),     f, ch)
-                  + w10 * grainHash(static_cast<uint32_t>(ix + 1), static_cast<uint32_t>(iy),     f, ch)
-                  + w01 * grainHash(static_cast<uint32_t>(ix),     static_cast<uint32_t>(iy + 1), f, ch)
-                  + w11 * grainHash(static_cast<uint32_t>(ix + 1), static_cast<uint32_t>(iy + 1), f, ch);
-    const float ww = w00 * w00 + w10 * w10 + w01 * w01 + w11 * w11;
-    return n / std::sqrt(ww);
-}
-
-// The grain field: an octave DIFFERENCE, n_size - n_2size. The subtraction
-// kills the DC and the low-frequency blotch a plain lowpass noise carries (the
-// "grain has a size" claim is a BANDPASS claim: energy at the grain pitch,
-// rolled off both above and below). Different salt per octave so the two are
-// independent; 1/sqrt(2) restores unit-ish sd after the difference.
-static inline float grainBand(float x, float y, float sizePx, uint32_t f, uint32_t ch)
-{
-    return (grainLattice(x, y, sizePx, f, ch) -
-            grainLattice(x, y, sizePx * 2.0f, f, ch + 8u)) * 0.70710678f;
-}
-
-// Grain SHAPE (M1): Roughness and Softness move the spectrum, not the RMS.
-// Every component below has the same variance as grainBand (the hash is
-// uniform on [-1,1], var 1/3; the variance-normalized lattice keeps 1/3; the
-// octave difference times 1/sqrt(2) keeps 1/3), and the components are
-// independent (distinct salts), so an EQUAL-POWER mix — weights whose
-// squares sum to 1 — holds the variance while the spectrum moves:
-//   Roughness: per-pixel hash noise (white, the highest frequency the grid
-//              holds) — harder, grittier clumps. Spectrum moves UP.
-//   Softness:  the same bandpass one octave LOWER (2x pitch) — rounder,
-//              mushier clumps. Spectrum moves DOWN.
-// Each control takes at most HALF the power at 1, so the gauge's own band
-// always stays in the mix (the Grain Size control keeps meaning something).
-// At Roughness 0 and Softness 0 the field is grainBand itself, bit for bit
-// (gated: G50a); the extra octaves are not even evaluated.
-static inline float grainField(float x, float y, float sizePx, uint32_t f, uint32_t ch,
-                               float rough, float soft)
-{
-    const float nb = grainBand(x, y, sizePx, f, ch);
-    if (rough <= 0.0f && soft <= 0.0f) return nb;
-    const float wr = 0.5f * rough, ws = 0.5f * soft;   // power shares
-    const float nr = grainHash(static_cast<uint32_t>(x), static_cast<uint32_t>(y), f, ch + 16u);
-    const float ns = (grainLattice(x, y, sizePx * 2.0f, f, ch + 24u) -
-                      grainLattice(x, y, sizePx * 4.0f, f, ch + 32u)) * 0.70710678f;
-    return std::sqrt(1.0f - wr - ws) * nb + std::sqrt(wr) * nr + std::sqrt(ws) * ns;
-}
-
-// Grain pitch in px: % of frame height (a physical size on the film scales with
-// the frame, never with pixel count — same format-relative logic as halation),
-// floored at 1 px (a sub-pixel lattice cannot be represented and aliases).
-static inline float grainSizePx(int H, const SpeakParams& pr)
-{
-    const float s = pr.profile.grainSize * 0.01f * static_cast<float>(H);
-    return s < 1.0f ? 1.0f : s;
-}
-static inline bool grainActive(const SpeakParams& pr)
-{
-    return (pr.enableGrain != 0) && (pr.profile.grainAmount > 0.0f);
-}
-
-// Apply grain to the LOOK's working-linear output. `conf` is the pixel's INPUT
-// ALPHA, forwarded by the caller (the pixel path and the scope's measurement
-// pass must forward the SAME value, which is why this stays a pure function of
-// its arguments). It is only read when a matte source is active, and clamped
-// here; a selected-but-unwired key forces it to 0 (the Floor).
-static inline void applyGrain(float& r, float& g, float& b, float conf,
-                              int x, int y, int H, const SpeakParams& pr)
-{
-    if (!grainActive(pr)) return;
-    const float sz = grainSizePx(H, pr);
-    const float confK = (pr.matteKeyMissing != 0) ? 0.0f : conf;
-    const float m  = (pr.matteSource != SPEAK_MATTE_OFF)
-                   ? lerpf(clampf(pr.grainMatteFloor, 0.0f, 1.0f), 1.0f, clampf(confK, 0.0f, 1.0f))
-                   : 1.0f;
-    const float a  = pr.profile.grainAmount * m * kGrainScale;
-    if (a <= 0.0f) return;
-    const uint32_t fr = static_cast<uint32_t>(pr.frameIndex);
-    const float fx = static_cast<float>(x), fy = static_cast<float>(y);
-    // Colour (M1): one SHARED field (salt 48 — clear of the per-channel
-    // salts 0..34) mixed equal-power into every dye layer:
-    //     n = sqrt(1-c) * n_mono + sqrt(c) * n_channel
-    // Per-channel variance is unchanged (gated: G51e), the inter-channel
-    // correlation is 1-c (G51b-d), so luma grain grows as c falls while each
-    // channel's RMS holds. c = 1 skips the mix: the per-channel grain bit
-    // for bit (G51a). Real colour negative's dye layers are not independent
-    // (they image the same scene through overlapping sensitivities); fully
-    // independent layers read as colour confetti at heavy amounts.
-    const float col = pr.profile.grainColor;
-    const float nm = (col < 1.0f)
-                   ? grainField(fx, fy, sz, fr, 48u, pr.profile.grainRough, pr.profile.grainSoft)
-                   : 0.0f;
-    float* ch3[3] = { &r, &g, &b };
-    for (int c = 0; c < 3; ++c) {
-        const float D = density10(*ch3[c]);
-        const float Dc = D < 0.0f ? 0.0f : (D > kGrainDCap ? kGrainDCap : D);
-        const float sigmaD = a * std::sqrt(Dc);
-        float n = grainField(fx, fy, sz, fr, static_cast<uint32_t>(c),
-                             pr.profile.grainRough, pr.profile.grainSoft);
-        if (col < 1.0f) n = std::sqrt(1.0f - col) * nm + std::sqrt(col) * n;
-        *ch3[c] = pow10f(-(D + sigmaD * n));
-    }
-}
-
-// ---------------------------------------------------------------------------
-// BLOOM / VEILING GLARE (Phase 4, spec 1B.5) — the second optics module.
-//
-// THE PHYSICS. Glare in the viewing/printing optics scatters a fraction of
-// the light of the FINISHED image: some of every ray is redistributed by the
-// glass, the aperture and internal reflections. Two consequences the model
-// keeps, because they are the phenomenon:
-//   1. A lens TRANSMITS — it creates no light and (to first order) loses
-//      none. So bloom is a CONVEX MIX toward a mean-preserving scatter of
-//      the image itself:  out = (1-a)*L + a*S[L],  with S built from
-//      mean-preserving decimation and normalized weights (Sum w = 1). Total
-//      linear energy is conserved BY CONSTRUCTION (gate G26 measures it, and
-//      measures that the additive strawman FAILS it). Highlights dim
-//      slightly as their light leaves; surroundings lift as it arrives —
-//      spec 1B.5's "borrows highlight energy and subtracts it from the
-//      source" falls out rather than being programmed in.
-//   2. There is NO THRESHOLD. A PSF applies to every ray, not only to
-//      values above a knee; the visible effect concentrates at highlights
-//      only because they dominate the scattered sum. (bloomThresh is
-//      deliberately absent — a thresholded bloom is the video-game screen
-//      effect, and it cannot conserve energy across the knee.)
-//
-// SPECTRALLY NEUTRAL, deliberately: glass scatter has no antihalation layer,
-// so per-channel weights are all 1. A blue neon blooms blue (G28) — where
-// halation, one module up the light path, halates red (H3a). The two views
-// side by side are the honest demonstration that these are different physics.
-//
-// THE VEILING FLOOR. The far-field term of the same glare: stray light that
-// arrives UNIFORMLY, lifting blacks in proportion to how much light the
-// frame carries (the veiling-glare of ISO 9358 — that standard describes
-// CAMERA LENSES, so citing it here passes the "is the cited work about THIS
-// phenomenon?" test; the eye's glare-spread function would not). It is the
-// pyramid taken to its logical end — the frame MEAN — mixed into the same
-// normalized sum:
-//     S = [ Sum_L w_L * up(level_L)  +  w_veil * mean(look) ] / (Sum w + w_veil)
-//   - the black-lift scales with FRAME luminance exactly (G29c), which a
-//     coarsest-LEVEL weight would not give: an 8x5 level's corner texels
-//     never see a centre highlight, and the first draft's floor measurably
-//     failed to rise at the far corner (the gate caught it — G29b);
-//   - normalization keeps the total weight 1, so conservation survives any
-//     veil setting (a hazier element trades local contrast for flare);
-//   - the mean is computed by finishing the decimation chain (a ~96-texel
-//     sum over the coarsest level), so it stays atomics-free (Apple's OpenCL
-//     atomics bug can never touch it).
-// bloomVeil is the veil's SHARE of the scattered light: w_veil = v/(1-v) *
-// (sum of the profile weights), which makes the share exactly v after
-// normalization — a claim the hint can state and G29a pins as arithmetic.
-// kBloomSkirtFall and the defaults are MODELLED, stated as such; the
-// MECHANISM (near-field halo + luminance-proportional veil) is the published
-// part.
-//
-// SITED after the print, in the look's working linear (spec 1B.5: "added in
-// linear AFTER the print"), grain included — the projector sees the print's
-// grain through the same glass. Physically this is the OTHER side of the
-// tone scale from halation (which re-exposes the negative), which is why
-// bloom builds its own pyramid on the LOOK field rather than literally
-// re-reading halation's scene-referred excess pyramid: an energy-conserving
-// mix must subtract light in the same domain where it re-adds it, and the
-// spec's "read the same pyramid twice" predates the injection-site
-// measurement that fixed halation's build order. The MACHINERY is shared
-// textually (decimate / B-spline accumulate / weight profile with arguments).
-// ---------------------------------------------------------------------------
-static const float kBloomSkirtFall = 0.5f;  // broader skirt than halation's 1.0
-                                            // (modelled default, stated as such)
-
-static inline float bloomAmountOf(const SpeakParams& pr)
-{
-    return (pr.enableDiffusion != 0) ? clampf(pr.profile.bloomAmount, 0.0f, 1.0f) : 0.0f;
-}
-// Unlike halation, bloom does NOT require enableTone: it acts on the look's
-// output whatever the look is (a dye-only grade still projects through glass).
-static inline bool bloomActive(const SpeakParams& pr)
-{
-    return (pr.strength > 0.0f) && (bloomAmountOf(pr) > 0.0f);
-}
-static inline float bloomSigmaPx(int H, const SpeakParams& pr)
-{
-    const float s = pr.profile.bloomRadius * 0.01f * static_cast<float>(H);
-    return s < SPEAK_HAL_SIGMA_MIN ? SPEAK_HAL_SIGMA_MIN : s;
-}
-// The veil's mixture weight, from its target share v (see the header block
-// above). Frame-uniform, tiny loop, identical on every backend.
-static inline float bloomVeilAdd(int nLev, float sigmaTarget, const SpeakParams& pr)
-{
-    const float v = clampf(pr.profile.bloomVeil, 0.0f, 0.9f);
-    if (v <= 0.0f) return 0.0f;
-    const float base = halWeightSum(nLev, sigmaTarget, kHalCoreFall, kBloomSkirtFall);
-    return v / (1.0f - v) * base;
-}
-
-// The energy-conserving mix at one pixel. `s*` is the normalized bloom
-// scatter sampled at this pixel; the amount rides the global Strength like
-// every other look stage (the scope-defect-(a) lesson: nothing in the look
-// may ignore the mix the pixels use).
-static inline void bloomApplyPixel(float& r, float& g, float& b,
-                                   float sR, float sG, float sB,
-                                   const SpeakParams& pr)
-{
-    if (!bloomActive(pr)) return;
-    const float a = bloomAmountOf(pr) * clampf(pr.strength, 0.0f, 1.0f);
-    r = lerpf(r, sR, a);
-    g = lerpf(g, sG, a);
-    b = lerpf(b, sB, a);
-}
-
-// ---------------------------------------------------------------------------
 // SOFTENING (M3, DESIGN 5-6) — a weak diffusion against over-sharp sources.
 //
 // AI and heavily sharpened video carries edge contrast no film print has.
@@ -1091,17 +699,8 @@ static inline void bloomApplyPixel(float& r, float& g, float& b,
 // accumulate / weights) read at a target sigma of kSoftRadiusPct of the frame
 // HEIGHT (~1.2 px at 1080p, so it holds its look from proxy to full res; G55)
 // and a steep profile on both sides (no skirt: this is a fine blur, not a
-// glow). S is normalized like bloom's, so the mix conserves the mean and a
-// flat field is untouched.
-//
-// SITED before the grain, deliberately (the one place it differs from
-// bloom): the source it blurs is the look WITHOUT grain, and grain is then
-// added to the softened picture. A diffusion filter sits on the taking lens,
-// in front of the film, so it never softens the emulsion's own grain — and
-// blurring the grainy picture would cut the grain RMS the Grain controls
-// promise (G55j holds it within 5%; G55k shows the blur-after-grain strawman
-// failing that). The cost is one more pyramid on the pre-grain look; bloom's
-// own pyramid then reads the softened, grainy picture as before.
+// glow). S is normalized by its weight sum, so the mix conserves the mean
+// and a flat field is untouched.
 //
 // kSoftMix and kSoftRadiusPct are MODELLED defaults (G55g pins the strength
 // band they produce: visibly softer at 1, not mush).
@@ -1136,230 +735,12 @@ static inline void softApplyPixel(float& r, float& g, float& b,
 }
 
 // ---------------------------------------------------------------------------
-// VIGNETTE (Phase 4) — the cosine-fourth law.
-//
-// THE PHYSICS. Off-axis image points receive less light for four compounding
-// geometric reasons (inverse-square to a tilted exit pupil, twice-obliquity,
-// pupil foreshortening); their product is the classic cos^4(theta) natural
-// illumination falloff of photographic lenses — published lens photometry
-// about exactly this phenomenon, so citing it passes the project's own test.
-// Mechanical vignetting (hoods, stacked filters) is steeper and is NOT
-// modelled; `amount` mixes toward the natural cos^4 floor, no further.
-//
-// SITED AT CAPTURE, deliberately: the taking lens attenuates the light that
-// EXPOSES the negative, so a vignetted corner rides DOWN the H&D toe — its
-// contrast and color respond like film, not like a post-look dim. The gain
-// therefore multiplies scene-linear ahead of everything, including the
-// halation excess extraction (light that never arrived cannot scatter), and
-// G33 pins the injection site as arithmetic: a corner pixel must equal a
-// centre pixel whose scene light was pre-scaled by the same gain.
-//
-// Geometry: tan(theta) at a pixel scales linearly with its distance from
-// centre; vignField names the HALF-DIAGONAL field angle in degrees (a lens
-// FOV knob — 27 degrees ~ a normal lens; MODELLED default, the hint says
-// so). cos^2 = 1/(1+tan^2) keeps it trig-free per pixel.
-// ---------------------------------------------------------------------------
-static inline bool vignActive(const SpeakParams& pr)
-{
-    return (pr.enableOptics != 0) && (pr.strength > 0.0f)
-        && (pr.profile.vignAmount > 0.0f);
-}
-static inline float vignGain(int x, int y, int W, int H, const SpeakParams& pr)
-{
-    if (!vignActive(pr)) return 1.0f;
-    const float a = clampf(pr.profile.vignAmount, 0.0f, 1.0f)
-                  * clampf(pr.strength, 0.0f, 1.0f);
-    const float cx = 0.5f * static_cast<float>(W - 1);
-    const float cy = 0.5f * static_cast<float>(H - 1);
-    const float dx = static_cast<float>(x) - cx;
-    const float dy = static_cast<float>(y) - cy;
-    const float rhd2 = cx * cx + cy * cy;            // half-diagonal, squared
-    const float r2 = (dx * dx + dy * dy) / (rhd2 > 0.0f ? rhd2 : 1.0f);
-    const float tanm = std::tan(pr.profile.vignField * 0.017453293f);
-    const float c2 = 1.0f / (1.0f + r2 * tanm * tanm);   // cos^2(theta)
-    return lerpf(1.0f, c2 * c2, a);
-}
-
-// ---------------------------------------------------------------------------
-// GATE WEAVE (Phase 4) — the transport's picture-position noise.
-//
-// Film in a camera or projector gate is registered by perforations with real
-// mechanical slop: the picture wanders, slowly and slightly, mostly along
-// the transport axis. The MODEL: a per-frame global sub-pixel displacement
-// (dx, dy), built as an octave stack of hash-lattice value noise over the
-// FRAME INDEX — amplitude proportional to period, i.e. a ~1/f spectrum: the
-// top octave stands in for per-frame pulldown jitter, the bottom for the
-// long wander. All constants are MODELLED defaults, stated as such.
-//
-// Deterministic closed form of frameIndex, deliberately: scrubbing is
-// repeatable, a re-render is identical, and all four backends agree bit-for-
-// bit because the source of randomness is the SAME uint32 hash grain uses —
-// integer math plus lerp, no trig. (A sine stack was rejected: sin() of a
-// six-figure frame index diverges across backend math libraries, and its
-// octave periods share a short LCM that visibly loops.)
-//
-// The resample is Catmull-Rom, per spec 1B: a PICTURE resample must
-// interpolate — it reproduces a linear ramp exactly and does not soften —
-// where the scatter pyramid wanted B-spline's non-negative smoothing. Alpha
-// is displaced WITH the color it describes: Hush's matte must keep pointing
-// at the pixels it measured; "alpha passes through" means un-invented, not
-// un-moved. Clamp-to-edge exposes no invented content at the frame edge.
-//
-// Weave applies to the RESULT view only (and is the LAST spatial operation,
-// before the scopes are overlaid): the isolated diagnostic views hold still
-// so they can be read, and the scopes are panel chrome, not picture.
-// ---------------------------------------------------------------------------
-static const int kWeaveOctaves = 6;   // periods 2..64 frames (~1/f stack)
-
-static inline bool weaveActive(const SpeakParams& pr)
-{
-    return (pr.enableTemporal != 0) && (pr.strength > 0.0f)
-        && (pr.profile.weaveAmount > 0.0f)
-        && (pr.viewMode == SPEAK_VIEW_RESULT);
-}
-
-// 1-D value noise on the frame-index axis: hash at integer frames, C1
-// smoothstep between them. Bounded arguments at any frame index.
-static inline float weaveSmooth1D(float t, uint32_t salt)
-{
-    const float tf = std::floor(t);
-    const int i0 = static_cast<int>(tf);
-    const float fr = t - tf;
-    const float s = fr * fr * (3.0f - 2.0f * fr);
-    const float n0 = grainHash(static_cast<uint32_t>(i0),     0x5EA7u, 0u, salt);
-    const float n1 = grainHash(static_cast<uint32_t>(i0 + 1), 0x5EA7u, 0u, salt);
-    return n0 + (n1 - n0) * s;
-}
-
-// The frame's displacement in pixels. Frame-uniform (the whole picture moves
-// as one, which is what a gate does), amplitude format-relative (% of frame
-// height), transport axis (y) wandering more than lateral (modelled 1.4x).
-static inline void weaveDisp(const SpeakParams& pr, int H, float& dx, float& dy)
-{
-    dx = 0.0f; dy = 0.0f;
-    if (!weaveActive(pr)) return;
-    const float amp = pr.profile.weaveAmount * 0.01f * static_cast<float>(H)
-                    * clampf(pr.strength, 0.0f, 1.0f);
-    const float speed = pr.profile.weaveSpeed > 0.0f ? pr.profile.weaveSpeed : 1.0f;
-    const float t = static_cast<float>(pr.frameIndex) * speed;
-    float sx = 0.0f, sy = 0.0f, norm = 0.0f;
-    for (int o = 0; o < kWeaveOctaves; ++o) {
-        const float period = static_cast<float>(1 << (o + 1));   // 2..64 frames
-        const float a = period;                                   // amp ~ 1/f
-        sx += a * weaveSmooth1D(t / period, static_cast<uint32_t>(2 * o));
-        sy += a * weaveSmooth1D(t / period, static_cast<uint32_t>(2 * o + 1));
-        norm += a;
-    }
-    dx = amp * sx / norm;
-    dy = amp * 1.4f * sy / norm;
-}
-
-// Catmull-Rom weights: interpolating (w sums to 1, reproduces linears
-// exactly); the slight over/undershoot at hard edges is the sharpness.
-static inline void weaveCRw(float t, float* w)
-{
-    const float t2 = t * t, t3 = t2 * t;
-    w[0] = -0.5f * t3 + t2 - 0.5f * t;
-    w[1] =  1.5f * t3 - 2.5f * t2 + 1.0f;
-    w[2] = -1.5f * t3 + 2.0f * t2 + 0.5f * t;
-    w[3] =  0.5f * t3 - 0.5f * t2;
-}
-
-// One output pixel of the displaced picture: 4x4 Catmull-Rom at (sx, sy) in
-// the source, clamp-to-edge, all FOUR channels together (see header).
-static inline void weaveSamplePixel(const float* img, int W, int H,
-                                    float sx, float sy, float* out4)
-{
-    const float fx = std::floor(sx), fy = std::floor(sy);
-    const int x0 = static_cast<int>(fx), y0 = static_cast<int>(fy);
-    float wx[4], wy[4];
-    weaveCRw(sx - fx, wx);
-    weaveCRw(sy - fy, wy);
-    for (int c = 0; c < 4; ++c) out4[c] = 0.0f;
-    for (int j = 0; j < 4; ++j) {
-        const int yy = y0 - 1 + j;
-        const int yc = yy < 0 ? 0 : (yy >= H ? H - 1 : yy);
-        for (int i = 0; i < 4; ++i) {
-            const int xx = x0 - 1 + i;
-            const int xc = xx < 0 ? 0 : (xx >= W ? W - 1 : xx);
-            const float w = wx[i] * wy[j];
-            const size_t o = (static_cast<size_t>(yc) * W + xc) * 4;
-            out4[0] += w * img[o + 0];
-            out4[1] += w * img[o + 1];
-            out4[2] += w * img[o + 2];
-            out4[3] += w * img[o + 3];
-        }
-    }
-    // Alpha is the matte and its domain is [0,1]; Catmull-Rom's negative
-    // lobes invent values outside it at hard matte edges (measured: -0.079
-    // to +1.153). RGB keeps the overshoot — that is the sharpness — but a
-    // confidence no input pixel ever had is invented, and "alpha passes
-    // through" means un-invented.
-    out4[3] = out4[3] < 0.0f ? 0.0f : (out4[3] > 1.0f ? 1.0f : out4[3]);
-}
-
-// ---------------------------------------------------------------------------
-// CHROMATIC ABERRATION (M3) — lateral colour, resampled in the weave pass.
-//
-// A lens images red slightly larger and blue slightly smaller than green
-// (lateral chromatic aberration grows linearly with the image height to
-// first order), so R is scaled OUT of the frame centre and B IN, G untouched.
-// The displacement at a pixel is k * (p - c), with c the frame centre and k
-// chosen so that at chromaAb 1 the CORNER moves 0.3% of the frame height
-// (~3.2 px at 1080p) — a MODELLED ceiling, kept low on purpose: this runs as
-// the last spatial operation (DESIGN 5-7), so grain splits with the picture
-// near the edges, which a real lens would not do (it acts before the film).
-//
-// It shares the gate weave's Catmull-Rom resample: each channel is read at
-// its own source point, weave displacement and CA displacement added. Green
-// and alpha are read at the weave-only point, so with weave off they are
-// bit-exact, and so is the centre pixel (odd frame dimensions put it on a
-// sample). Result view only, like weave; the scopes and status strip are
-// drawn after it, pinned.
-// ---------------------------------------------------------------------------
-static const float kCACornerPct = 0.3f;   // corner shift at chromaAb 1, % of frame HEIGHT (MODELLED)
-
-static inline bool caActive(const SpeakParams& pr)
-{
-    return (pr.enableOptics != 0) && (pr.strength > 0.0f)
-        && (pr.chromaAb > 0.0f)
-        && (pr.viewMode == SPEAK_VIEW_RESULT);
-}
-// The radial scale k: displacement = k * (p - c). Frame-uniform.
-static inline float caScale(int W, int H, const SpeakParams& pr)
-{
-    if (!caActive(pr)) return 0.0f;
-    const float cx = 0.5f * static_cast<float>(W - 1);
-    const float cy = 0.5f * static_cast<float>(H - 1);
-    const float rhd = std::sqrt(cx * cx + cy * cy);   // half-diagonal: the corner's radius
-    return kCACornerPct * 0.01f * static_cast<float>(H) * pr.chromaAb
-         * clampf(pr.strength, 0.0f, 1.0f) / rhd;
-}
-// One output pixel of the weave + CA pass. k == 0 is weaveSamplePixel itself
-// (the weave-only path stays bit-identical to M2).
-static inline void opticsSamplePixel(const float* img, int W, int H, int x, int y,
-                                     float wdx, float wdy, float k, float* out4)
-{
-    const float sx = static_cast<float>(x) - wdx, sy = static_cast<float>(y) - wdy;
-    weaveSamplePixel(img, W, H, sx, sy, out4);         // green + alpha: weave only
-    if (k == 0.0f) return;
-    const float dx = static_cast<float>(x) - 0.5f * static_cast<float>(W - 1);
-    const float dy = static_cast<float>(y) - 0.5f * static_cast<float>(H - 1);
-    float o[4];
-    weaveSamplePixel(img, W, H, sx - k * dx, sy - k * dy, o);   // red read nearer the centre: scaled out
-    out4[0] = o[0];
-    weaveSamplePixel(img, W, H, sx + k * dx, sy + k * dy, o);   // blue read further out: scaled in
-    out4[2] = o[2];
-}
-
-// ---------------------------------------------------------------------------
-// EXPOSURE STAGE (M3) — Highlight Rebuild, Exposure, Flicker.
+// EXPOSURE STAGE (M3) — Highlight Rebuild, Exposure.
 //
 // Everything here acts on the SCENE light right after decode, ahead of the
-// vignette, the halation excess, the stock tables and the Parametric spine —
-// so a stop of exposure is a stop for every stage that reads scene light (the
-// pixel path, the halation pyramid, the scopes; G52 / S15 pin it as x2). The
-// order is: decode -> Highlight Rebuild -> x 2^(exposure + flicker) -> vignette.
+// stock tables and the Parametric spine — so a stop of exposure is a stop for
+// every stage that reads scene light (the pixel path, the scopes; G52 / S15
+// pin it as x2). The order is: decode -> Highlight Rebuild -> x 2^exposure.
 //
 // HIGHLIGHT REBUILD. A Rec.709 (display-referred) source decodes to at most
 // 1.0, only ~2.5 stops over 18% gray, and a film print renders that as a
@@ -1378,40 +759,15 @@ static inline void opticsSamplePixel(const float* img, int W, int H, int x, int 
 // recover one — so the UI says so. g is applied to the decoded value, so it
 // is defined for any input space; it is meant for display-referred ones.
 //
-// FLICKER. The exposure wander of a camera/printer shutter and lamp: a
-// frame-uniform offset in stops, a deterministic closed form of frameIndex
-// (the gate weave's 1-D value noise, its own salts), three octaves of period
-// 2, 4 and 8 frames weighted ~1/f like the weave, normalised so |offset| <=
-// flickerAmount always (G54). Same frame, same value, on every backend.
-//
 // Every amount rides the global Strength (stops x strength), so strength 0 is
-// bit-exact identity. Exposure and Highlight Rebuild work in any mode; Flicker
-// sits with the gate weave in the Temporal group and follows Enable Temporal.
+// bit-exact identity. Exposure and Highlight Rebuild work in any mode.
 // ---------------------------------------------------------------------------
 static const float kRebuildKnee = 0.18f;   // the rebuild never touches 18% gray or below
-static const int   kFlickerOctaves = 3;    // periods 2, 4, 8 frames
 
-static inline bool flickerActive(const SpeakParams& pr)
-{
-    return (pr.enableTemporal != 0) && (pr.flickerAmount > 0.0f);
-}
-// The frame's flicker in stops, BEFORE the Strength scale.
-static inline float flickerStops(const SpeakParams& pr)
-{
-    if (!flickerActive(pr)) return 0.0f;
-    const float t = static_cast<float>(pr.frameIndex) * pr.flickerSpeed;
-    float s = 0.0f, norm = 0.0f;
-    for (int o = 0; o < kFlickerOctaves; ++o) {
-        const float period = static_cast<float>(1 << (o + 1));    // 2, 4, 8 frames
-        s += period * weaveSmooth1D(t / period, static_cast<uint32_t>(64 + o));
-        norm += period;
-    }
-    return pr.flickerAmount * s / norm;
-}
 static inline bool exposureActive(const SpeakParams& pr)
 {
     return (pr.strength > 0.0f)
-        && ((pr.exposure != 0.0f) || (pr.sceneWhite > 0.0f) || flickerActive(pr));
+        && ((pr.exposure != 0.0f) || (pr.sceneWhite > 0.0f));
 }
 // g(d) above, for a scene white P (linear).
 static inline float rebuildGain(float d, float P)
@@ -1447,9 +803,9 @@ static inline float rebuildLevel(int cs, float r, float g, float b)
     return std::sqrt(mn * Y);
 }
 // The scene light the negative receives, per pixel: decode, rebuild,
-// exposure + flicker, vignette. Shared by the pixel path (lookLinear), the
-// halation excess and the scope histogram, so all of them see one exposure.
-static inline void sceneLinear(int cs, float r, float g, float b, float vgain, const SpeakParams& pr,
+// exposure. Shared by the pixel path (lookLinear) and the scope histogram, so
+// both see one exposure.
+static inline void sceneLinear(int cs, float r, float g, float b, const SpeakParams& pr,
                                float& lr, float& lg, float& lb)
 {
     lr = decodeToLinear(cs, r);
@@ -1462,12 +818,9 @@ static inline void sceneLinear(int cs, float r, float g, float b, float vgain, c
             const float k = rebuildGain(d, std::exp2(pr.sceneWhite * s));
             lr *= k; lg *= k; lb *= k;
         }
-        const float e = std::exp2((pr.exposure + flickerStops(pr)) * s);
+        const float e = std::exp2(pr.exposure * s);
         lr *= e; lg *= e; lb *= e;
     }
-    lr = vgain * lr;
-    lg = vgain * lg;
-    lb = vgain * lb;
 }
 
 // ---------------------------------------------------------------------------
@@ -1501,16 +854,15 @@ static inline void sceneLinear(int cs, float r, float g, float b, float vgain, c
 //
 // HOW IT IS WIRED HERE, so contrast is applied exactly once: the stock REPLACES
 // toneChannel (the Parametric spine is skipped entirely in this mode). The
-// working-space linear value (vignetted, halation re-exposure added: the
-// negative's exposure) is matrixed to DWG, run through the tables, matrixed
+// working-space linear value (the negative's exposure) is matrixed to DWG, run through the tables, matrixed
 // back to the working gamut and handed on as the look's linear light. The
 // output encode that follows (encodeFromLinear(input space), or the Rec.709
 // bake) is the same gamut-convert + transfer Fixer applies to its film value,
 // so a Rec.709 node returns Fixer's "Output: Rec.709 / Gamma 2.4" picture and a
 // DWG/DI node returns Fixer's "Output: DWG / Intermediate" picture (deliver it
-// with no further DRT, as Fixer requires). Subtractive colour, split tone,
-// grain and bloom then act on that print-referred light, as they do on the
-// Parametric spine's output.
+// with no further DRT, as Fixer requires). Subtractive colour and split tone
+// then act on that print-referred light, as they do on the Parametric spine's
+// output.
 //
 // Gamut matrices: colour-science matrix_RGB_to_RGB with Bradford adaptation,
 // exactly as Fixer's spaces._matrix (Rec.709 and DWG share D65, so that pair
@@ -1601,7 +953,7 @@ static inline void stockTetra(const float* t, int n, float cr, float cg, float c
     }
 }
 
-// The two-stage evaluation: DWG scene linear in (vignetted, re-exposed), DWG
+// The two-stage evaluation: DWG scene linear in , DWG
 // display linear out. `lut` is the SpeakStockTables buffer.
 static inline void stockEval(const float* lut, const SpeakParams& pr,
                              float r, float g, float b, float& oR, float& oG, float& oB)
@@ -1657,73 +1009,33 @@ static inline void stockLook(const float* lut, const SpeakParams& pr,
 // measurement pass, so the scope measures exactly what the pixels became — it
 // cannot drift from them.
 //
-// `scat*` are the energy-normalized, blurred, PER-CHANNEL scene-linear highlight
-// excesses at this pixel (0 when halation is off). They are deliberately NOT
-// defaulted: the density scope calls this function, and a scope that silently
-// passed 0 would measure an image the pixels never became — an L3-class bug that
-// parity CANNOT catch, because all four backends would agree on the same wrong
-// parade. Forcing every call site to pass scatter is the gate. The failure would
-// even be directional: halation raises E, so toneChannel(E) rises and density
-// falls, and a scatter-blind parade would draw the halo DARKER than it is —
-// exactly where the user opened the scope to look.
-// `vgain` is this pixel's vignette gain (1 when vignette is off) — the
-// taking-lens attenuation multiplies scene light AHEAD of the whole spine,
-// so it is an argument for the same reason scatter is: the density scope
-// calls this function too, and a vignette-blind parade would draw corner
-// columns brighter than the pixels (the same L3 class as a scatter-blind
-// scope). The H&D curve scope stays position-free by stated claim: it plots
-// the CENTRE curve (a transfer curve has no single field angle).
+// The look in working-space linear: exposure stage, then the stock tables or
+// the Parametric spine, then subtractive colour and split tone. The density
+// scope calls this same function, so the parade measures the pixels.
 static inline void lookLinear(float r, float g, float b,
-                              float scatR, float scatG, float scatB,
-                              float vgain,
                               const SpeakParams& pr, const float* stockLut,
                               float& oR, float& oG, float& oB)
 {
     const SpeakProfile& p = pr.profile;
     const int cs = pr.inputColorSpace;
-    // M3: the exposure stage (Highlight Rebuild, Exposure, Flicker) sits here,
-    // between decode and the vignette — see sceneLinear.
     float lr, lg, lb;
-    sceneLinear(cs, r, g, b, vgain, pr, lr, lg, lb);
+    sceneLinear(cs, r, g, b, pr, lr, lg, lb);
     float mr = lr, mg = lg, mb = lb;
     if (stockActive(pr)) {
         // STOCK LUT MODE: the baked negative -> print tables take the tone
         // spine's place (never both — that would apply contrast twice). The
-        // re-exposure goes into the NEGATIVE's input exactly as below, and the
-        // dry side of the strength mix stays lr for the same identity reason.
+        // dry side of the strength mix stays lr so strength 0 is identity.
         const float s = clampf(pr.strength, 0.0f, 1.0f);
-        const float a = halAmountOf(pr);
-        float er = lr, eg = lg, eb = lb;
-        if (a > 0.0f) {
-            er = lr + a * kHalWeight[0] * scatR;
-            eg = lg + a * kHalWeight[1] * scatG;
-            eb = lb + a * kHalWeight[2] * scatB;
-        }
         float tr, tg, tb;
-        stockLook(stockLut, pr, er, eg, eb, tr, tg, tb);
+        stockLook(stockLut, pr, lr, lg, lb, tr, tg, tb);
         mr = lerpf(lr, tr, s);
         mg = lerpf(lg, tg, s);
         mb = lerpf(lb, tb, s);
     } else if ((pr.enableTone != 0) && (pr.strength > 0.0f)) {
         const float s = clampf(pr.strength, 0.0f, 1.0f);
-        const float a = halAmountOf(pr);
-        // RE-EXPOSURE: the scattered light adds to the scene light ENTERING the
-        // negative, so it goes in the CURVE'S ARGUMENT. The dry side of the mix
-        // stays lr, not the re-exposed value — otherwise strength 0 would leave
-        // the raw scatter added to linear with no curve downstream, which is
-        // precisely the end-chain overlay the arm rejected (and would break the
-        // identity gate G3). Branch rather than multiply by zero so amount 0 is
-        // provably bit-exact with the pre-halation build; `a` is frame-uniform,
-        // so the branch costs no GPU divergence.
-        float er = lr, eg = lg, eb = lb;
-        if (a > 0.0f) {
-            er = lr + a * kHalWeight[0] * scatR;
-            eg = lg + a * kHalWeight[1] * scatG;
-            eb = lb + a * kHalWeight[2] * scatB;
-        }
-        mr = lerpf(lr, toneChannel(er, 0, p), s);
-        mg = lerpf(lg, toneChannel(eg, 1, p), s);
-        mb = lerpf(lb, toneChannel(eb, 2, p), s);
+        mr = lerpf(lr, toneChannel(lr, 0, p), s);
+        mg = lerpf(lg, toneChannel(lg, 1, p), s);
+        mb = lerpf(lb, toneChannel(lb, 2, p), s);
     }
     if ((pr.enableDye != 0) && dyeActive(p)) subtractiveColor(mr, mg, mb, p, mr, mg, mb);
     if ((pr.enableSplit != 0) && splitActive(p)) splitTone(mr, mg, mb, p, mr, mg, mb);
@@ -1757,23 +1069,18 @@ static inline int expBinOf(float stops)
 }
 // A pixel's scene exposure in stops (mean of the linear channels — color-space
 // agnostic, so the histogram means the same thing in any declared input space).
-// M3: it is the scene light AFTER the exposure stage (sceneLinear, centre
-// vignette gain 1), i.e. where the pixel actually sits on the plotted curve.
+// M3: it is the scene light AFTER the exposure stage (sceneLinear), i.e.
+// where the pixel actually sits on the plotted curve.
 static inline float pixelStops(const SpeakParams& pr, float r, float g, float b)
 {
     float lr, lg, lb;
-    sceneLinear(pr.inputColorSpace, r, g, b, 1.0f, pr, lr, lg, lb);
+    sceneLinear(pr.inputColorSpace, r, g, b, pr, lr, lg, lb);
     const float m = (lr + lg + lb) * (1.0f / 3.0f);
     return std::log2((m < kLinTiny ? kLinTiny : m) / k18Gray);
 }
-// `scat` is the W*H*3 interleaved halation scatter field (null when halation
-// is off), `sscat` the softening blur (null when Softening is off) and `bscat`
-// the bloom scatter field (null when bloom is off). The density parade MUST
-// see ALL of them — see the lookLinear header for why a scatter-blind scope is
-// an L3 bug parity cannot catch; a bloom-blind parade would draw highlight
-// columns taller and shadow floors deeper than the pixels the user is
-// looking at.
-inline void computeStats(const float* src, const float* scat, const float* sscat, const float* bscat,
+// `sscat` is the softening blur (null when Softening is off). The density
+// parade MUST see it, so it measures the picture the pixels became.
+inline void computeStats(const float* src, const float* sscat,
                          int W, int H, const SpeakParams& pr, const float* stockLut, uint32_t* stats)
 {
     for (int i = 0; i < SPEAK_STATS_UINTS; ++i) stats[i] = 0u;
@@ -1786,20 +1093,9 @@ inline void computeStats(const float* src, const float* scat, const float* sscat
                 stats[SPEAK_STATS_HIST_EXP + expBinOf(pixelStops(pr, src[i], src[i + 1], src[i + 2]))]++;
             if (pr.scopeDensity != 0) {
                 float mr, mg, mb;
-                lookLinear(src[i], src[i + 1], src[i + 2],
-                           scat ? scat[j + 0] : 0.0f, scat ? scat[j + 1] : 0.0f,
-                           scat ? scat[j + 2] : 0.0f,
-                           vignGain(x, y, W, H, pr), pr, stockLut, mr, mg, mb);
+                lookLinear(src[i], src[i + 1], src[i + 2], pr, stockLut, mr, mg, mb);
                 if (sscat)
                     softApplyPixel(mr, mg, mb, sscat[j + 0], sscat[j + 1], sscat[j + 2], pr);
-                // Grain and bloom are part of the result, so the parade must
-                // measure them — the same L3 rule the halation scatter
-                // established (G17). The matte value comes from the SAME input
-                // alpha the pixels use, the bloom sample from the SAME field.
-                applyGrain(mr, mg, mb, src[i + 3], x, y, H, pr);
-                if (bscat)
-                    bloomApplyPixel(mr, mg, mb,
-                                    bscat[j + 0], bscat[j + 1], bscat[j + 2], pr);
                 const int col = wfColOf(x, W);
                 stats[wfIdx(0, col, wfRowOf(density10(mr)))]++;
                 stats[wfIdx(1, col, wfRowOf(density10(mg)))]++;
@@ -1822,15 +1118,8 @@ inline void computeStats(const float* src, const float* scat, const float* sscat
 // pass-through). Output encode is a display transform applied equally to curve
 // and diagonal, so it cancels in stops.
 //
-// WHAT THIS PLOT DOES NOT SHOW, deliberately: halation. This is a function of
-// EXPOSURE ALONE, and halation is SPATIAL — a pixel's re-exposure depends on its
-// neighbours, so there is no single scatter value for an exposure and no honest
-// way to draw it as one curve (threading a scatter value in here would turn one
-// curve into a per-pixel family, and the per-channel AH weight into three). The
-// curve remains exactly true of the tone scale; it is not the whole transform
-// once Light is on. The two scopes that DO see halation are the Status-M density
-// parade (which measures the halated result — G17) and the isolated-scatter
-// view. Do not restore an "it can never disagree with the pixels" claim here.
+// Softening is spatial, so it is not part of this per-exposure curve; the
+// density parade measures it.
 static inline float scopeYStops(float inStops, int ch, const SpeakParams& pr, const float* stockLut)
 {
     const float lin = k18Gray * std::exp2(inStops);
@@ -1989,24 +1278,20 @@ static inline bool densityScopePixel(int x, int y, int W, int H, const SpeakPara
 }
 
 // ---------------------------------------------------------------------------
-// ON-IMAGE TEXT (v1.0, SPEC-1.0 §2) — the status strip and the Setup Guide.
+// ON-IMAGE TEXT (v1.0, SPEC-1.0 §2) — the status strip.
 //
 // The kernels RASTERIZE, they never compose: the strip's text is written by
 // the plugin into SpeakParams.statusText (packed 4 chars/int), so message
-// logic lives exactly once, in C++. The guide card is fixed documentation —
-// a character grid burned into each backend at build time, so the recipe
-// ships inside the plugin and cannot drift from it.
+// logic lives exactly once, in C++.
 //
 // 5x7 glyphs on a 6x9 cell, bit = row*5+col (row 0 top, col 0 left). ASCII
 // 32..126 at [0..94]; specials at [95..106] for text codes 1..8, 11, 12, 14,
 // 15 = check, middot, emdash, arrow, hline, vline, TL, TR, teeDown, teeUp,
 // BL, BR. Line-drawing glyphs (index >= 99) replicate their edge row/col
 // into the cell's spacing gap so wires CONNECT; text keeps its kerning.
-// Tables generated by the scratch gen_font.py/gen_guide.py masters.
+// Table generated by the scratch gen_font.py master.
 // ---------------------------------------------------------------------------
 #define SPEAK_FONT_GLYPHS 107
-#define SPEAK_GUIDE_ROWS 27
-#define SPEAK_GUIDE_COLS 66
 static const uint64_t kSpeakFontBits[SPEAK_FONT_GLYPHS] = {
     0x000000000ull, 0x100421084ull, 0x00000294aull, 0x295f57d4aull,
     0x11f0707c4ull, 0x632222263ull, 0x593511526ull, 0x000001084ull,
@@ -2035,92 +1320,6 @@ static const uint64_t kSpeakFontBits[SPEAK_FONT_GLYPHS] = {
     0x000c60000ull, 0x0000f8000ull, 0x0088fa080ull, 0x0000f8000ull,
     0x108421084ull, 0x1084e0000ull, 0x108438000ull, 0x1084f8000ull,
     0x0000f9084ull, 0x0000e1084ull, 0x000039084ull,
-};
-// Per-row style of the guide card: 0 body, 1 title, 2 dim, 3 the blue
-// wire, 4 numbered step.
-static const int kSpeakGuideStyle[SPEAK_GUIDE_ROWS] = { 1, 0, 0, 0, 4, 0, 4, 4, 0, 0, 0, 2, 2, 2, 3, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2 };
-static const unsigned char kSpeakGuideText[SPEAK_GUIDE_ROWS * SPEAK_GUIDE_COLS] = {
-    83,80,69,65,75,32,2,32,83,69,84,85,80,32,71,85,73,68,69,32,3,32,
-    116,104,101,32,72,117,115,104,4,83,112,101,97,107,32,104,97,110,100,111,102,102,
-    32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    72,117,115,104,32,113,117,105,101,116,115,32,116,104,101,32,110,111,105,115,101,32,
-    97,116,32,116,104,101,32,70,73,82,83,84,32,110,111,100,101,59,32,83,112,101,
-    97,107,32,103,105,118,101,115,32,116,104,101,32,105,109,97,103,101,32,32,32,32,
-    105,116,115,32,118,111,105,99,101,32,97,116,32,116,104,101,32,76,65,83,84,46,
-    32,67,108,101,97,110,32,101,97,114,108,121,44,32,114,101,99,111,110,115,116,114,
-    117,99,116,32,108,97,116,101,46,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    49,32,2,32,79,110,32,72,117,115,104,58,32,116,117,114,110,32,79,78,32,34,
-    69,120,112,111,114,116,32,67,108,101,97,110,32,77,97,116,116,101,32,116,111,32,
-    65,108,112,104,97,34,44,32,116,104,101,110,32,32,32,32,32,32,32,32,32,32,
-    32,32,32,32,114,105,103,104,116,45,99,108,105,99,107,32,116,104,101,32,72,117,
-    115,104,32,110,111,100,101,32,4,32,79,70,88,32,65,108,112,104,97,32,4,32,
-    69,110,97,98,108,101,46,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    50,32,2,32,68,114,97,103,32,116,104,101,32,66,76,85,69,32,107,101,121,32,
-    119,105,114,101,32,102,114,111,109,32,72,117,115,104,32,105,110,116,111,32,83,112,
-    101,97,107,39,115,32,107,101,121,32,105,110,112,117,116,46,32,32,32,32,32,32,
-    51,32,2,32,79,110,32,83,112,101,97,107,58,32,77,97,116,116,101,32,83,111,
-    117,114,99,101,32,4,32,34,75,101,121,32,105,110,112,117,116,34,44,32,69,110,
-    97,98,108,101,32,71,114,97,105,110,32,79,78,46,32,32,32,32,32,32,32,32,
-    32,32,32,32,70,117,108,108,32,103,114,97,105,110,32,119,104,101,114,101,32,72,
-    117,115,104,32,99,108,101,97,110,101,100,32,100,101,101,112,32,40,116,101,120,116,
-    117,114,101,32,119,97,115,32,102,108,97,116,116,101,110,101,100,41,59,32,32,32,
-    32,32,32,32,77,97,116,116,101,32,70,108,111,111,114,32,119,104,101,114,101,32,
-    109,111,116,105,111,110,32,119,97,115,32,112,114,111,116,101,99,116,101,100,32,40,
-    114,101,97,108,32,110,111,105,115,101,32,115,117,114,118,105,118,101,100,41,46,32,
-    32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    7,5,5,5,5,5,5,8,32,32,32,32,32,32,32,32,32,32,7,5,5,5,
-    5,5,5,5,5,5,5,5,5,8,32,32,32,32,32,32,32,32,32,32,7,5,
-    5,5,5,5,5,5,8,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    6,32,72,117,115,104,32,6,5,5,5,5,5,5,5,5,5,5,6,32,121,111,
-    117,114,32,103,114,97,100,101,32,6,5,5,5,5,5,5,5,5,5,5,6,32,
-    83,112,101,97,107,32,6,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    14,5,5,11,5,5,5,15,32,32,32,32,32,32,32,32,32,32,14,5,5,5,
-    5,5,5,5,5,5,5,5,5,15,32,32,32,32,32,32,32,32,32,32,14,5,
-    5,11,5,5,5,5,15,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,32,14,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,32,75,69,
-    89,32,40,98,108,117,101,32,119,105,114,101,41,32,5,5,5,5,5,5,5,5,
-    5,15,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    84,104,101,32,116,104,114,101,101,32,115,101,116,117,112,115,58,32,32,32,32,32,
-    32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,103,114,97,105,110,32,115,104,97,112,101,100,32,98,121,32,116,104,101,32,
-    109,97,116,116,101,32,32,32,32,77,97,116,116,101,32,83,111,117,114,99,101,58,
-    32,75,101,121,32,105,110,112,117,116,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,117,110,105,102,111,114,109,32,103,114,97,105,110,44,32,110,111,32,119,105,
-    114,101,115,32,32,32,32,32,32,77,97,116,116,101,32,83,111,117,114,99,101,58,
-    32,79,102,102,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,110,111,32,103,114,97,105,110,44,32,105,109,97,103,101,32,117,110,116,111,
-    117,99,104,101,100,32,32,32,32,69,110,97,98,108,101,32,71,114,97,105,110,32,
-    111,102,102,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    84,104,101,32,111,110,101,32,114,117,108,101,58,32,108,101,97,118,101,32,72,117,
-    115,104,39,115,32,101,120,112,111,114,116,32,79,70,70,32,117,110,108,101,115,115,
-    32,83,112,101,97,107,32,99,111,110,115,117,109,101,115,32,105,116,46,32,32,32,
-    65,110,121,32,97,99,116,105,118,101,32,109,97,116,116,101,32,115,111,117,114,99,
-    101,32,105,115,32,67,79,78,83,85,77,69,68,32,104,101,114,101,58,32,83,112,
-    101,97,107,39,115,32,111,117,116,112,117,116,32,97,108,112,104,97,32,32,32,32,
-    103,111,101,115,32,111,112,97,113,117,101,44,32,115,111,32,116,104,101,32,109,97,
-    116,116,101,32,110,101,118,101,114,32,114,105,100,101,115,32,112,97,115,116,32,116,
-    104,105,115,32,110,111,100,101,46,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    84,104,105,115,32,99,97,114,100,32,105,115,32,100,114,97,119,110,32,98,121,32,
-    116,104,101,32,114,101,110,100,101,114,32,107,101,114,110,101,108,32,105,116,115,101,
-    108,102,44,32,115,111,32,105,116,32,99,97,110,110,111,116,32,32,32,32,32,32,
-    100,114,105,102,116,32,102,114,111,109,32,116,104,101,32,112,108,117,103,105,110,32,
-    105,116,32,115,104,105,112,115,32,119,105,116,104,46,32,86,105,101,119,32,4,32,
-    82,101,115,117,108,116,32,116,111,32,103,114,97,100,101,46,32,32,32,32,32,32,
 };
 
 static inline int fontIndexOf(int c)
@@ -2156,8 +1355,7 @@ static inline int statusLen(const SpeakParams& pr)
 }
 
 // The one-line status strip (SPEC-1.0 §2): bottom-left, panel chrome like
-// the scopes — same scale rule, same palette, pinned through the weave by
-// the same overlay pass. Returns true when (x,y) belongs to the strip.
+// the scopes — same scale rule, same palette. Returns true when (x,y) belongs to the strip.
 static inline bool statusStripPixel(int x, int y, int W, int H, const SpeakParams& pr,
                              float& outR, float& outG, float& outB)
 {
@@ -2186,33 +1384,6 @@ static inline bool statusStripPixel(int x, int y, int W, int H, const SpeakParam
         else        { outR = outG = outB = 0.82f; }
     }
     return true;
-}
-
-// The Setup Guide view (SPEC-1.0 §2): the Hush->Speak recipe rendered by the
-// render kernel itself. Pure function of (x,y,W,H) — trivially parity-safe.
-static inline void guidePixel(int x, int y, int W, int H,
-                     float& outR, float& outG, float& outB)
-{
-    const int yd = H - 1 - y;
-    const int gw = SPEAK_GUIDE_COLS * 6, gh = SPEAK_GUIDE_ROWS * 9;
-    int gsc = (W * 92 / 100) / gw;                 // integer scale, ~92% fit
-    const int vs = (H * 92 / 100) / gh;
-    if (vs < gsc) gsc = vs;
-    if (gsc < 1) gsc = 1;
-    const int x0 = (W - gw * gsc) / 2, y0 = (H - gh * gsc) / 2;
-    outR = outG = outB = 0.045f;                   // the card
-    const int lx = x - x0, ly = yd - y0;
-    if (lx < 0 || ly < 0 || lx >= gw * gsc || ly >= gh * gsc) return;
-    const int col = lx / (6 * gsc), row = ly / (9 * gsc);
-    if (col >= SPEAK_GUIDE_COLS || row >= SPEAK_GUIDE_ROWS) return;
-    const int c = (int)kSpeakGuideText[row * SPEAK_GUIDE_COLS + col];
-    if (!fontBit(c, (ly - row * 9 * gsc) / gsc, (lx - col * 6 * gsc) / gsc)) return;
-    const int st = kSpeakGuideStyle[row];
-    if      (st == 1) { outR = outG = outB = 0.95f; }                 // title
-    else if (st == 2) { outR = outG = outB = 0.55f; }                 // dim
-    else if (st == 3) { outR = 0.30f; outG = 0.55f; outB = 0.98f; }   // the blue wire
-    else if (st == 4) { outR = 0.95f; outG = 0.82f; outB = 0.55f; }   // steps
-    else              { outR = outG = outB = 0.78f; }                 // body
 }
 
 // Host-side helper: pack a composed status line into params (the kernels are
@@ -2257,14 +1428,11 @@ static inline void deliverInput(const SpeakParams& pr, float r, float g, float b
 // the scope converts to display space internally. RGBA in -> RGBA out (alpha
 // passes through). This is the ONE function the four backends must agree on.
 // ---------------------------------------------------------------------------
-static inline void processPixel(float r, float g, float b, float srcA,
-                                float scatR, float scatG, float scatB,
+static inline void processPixel(float r, float g, float b,
                                 float softR, float softG, float softB,
-                                float bloomR, float bloomG, float bloomB,
                                 int x, int y, int W, int H,
                                 const SpeakParams& pr, const uint32_t* stats,
                                 const float* stockLut,
-                                int drawScopes,
                                 float& outR, float& outG, float& outB)
 {
     const SpeakProfile& p = pr.profile;
@@ -2273,29 +1441,20 @@ static inline void processPixel(float r, float g, float b, float srcA,
     const bool stockOn = stockActive(pr);
     const bool dyeOn   = (pr.enableDye != 0) && dyeActive(p);
     const bool splitOn = (pr.enableSplit != 0) && splitActive(p);
-    const bool grainOn = grainActive(pr);
-    const bool bloomOn = bloomActive(pr);
-    const bool vignOn  = vignActive(pr);
     const bool expOn   = exposureActive(pr);
     const bool softOn  = softActive(pr);
     const bool bake    = (pr.outputMode == SPEAK_OUT_BAKE_REC709);
 
-    if (!toneOn && !stockOn && !dyeOn && !splitOn && !grainOn && !bloomOn && !vignOn &&
-        !expOn && !softOn && !bake) {
+    if (!toneOn && !stockOn && !dyeOn && !splitOn && !expOn && !softOn && !bake) {
         // Working space + no look: bit-exact pass-through (identity). Scopes
-        // may still overwrite below. Halation cannot reach here: halActive()
-        // requires toneOn or stockOn, so this branch already excludes it.
+        // may still overwrite below.
         outR = r; outG = g; outB = b;
     } else {
-        // The look in working-space linear (exposure + halation + tone spine +
-        // subtractive color + softening + grain + bloom) — the SAME functions
-        // the density scope measures.
+        // The look in working-space linear (exposure + tone spine + subtractive
+        // color + softening) — the SAME functions the density scope measures.
         float mr, mg, mb;
-        lookLinear(r, g, b, scatR, scatG, scatB, vignGain(x, y, W, H, pr),
-                   pr, stockLut, mr, mg, mb);
+        lookLinear(r, g, b, pr, stockLut, mr, mg, mb);
         softApplyPixel(mr, mg, mb, softR, softG, softB, pr);
-        applyGrain(mr, mg, mb, srcA, x, y, H, pr);
-        bloomApplyPixel(mr, mg, mb, bloomR, bloomG, bloomB, pr);
         if (bake) {
             // Output CST: gamut-convert to Rec.709 and encode gamma 2.4. Applies
             // regardless of the look (it is delivery, not a look) — a hard gamut
@@ -2322,119 +1481,9 @@ static inline void processPixel(float r, float g, float b, float srcA,
         (pr.viewMode == SPEAK_VIEW_SPLIT && x < W / 2))
         deliverInput(pr, r, g, b, outR, outG, outB);
 
-    // Isolated-scatter view (spec 1B.5: "an isolated-scatter scope"; 1B "show
-    // halation-only"). It shows the ACTUAL injected re-exposure, a * w_c * S_c,
-    // delivered through the SAME output transform as the picture — so it is in
-    // the same units as the image and cannot overstate itself. Deliberately NOT
-    // auto-normalized or gained up: a per-frame normalisation would make a
-    // negligible halo look enormous, which is the exact dishonesty this view
-    // exists to prevent. If it reads dark, that IS the measurement — halation is
-    // a small addition everywhere except beside a real highlight.
-    if (pr.viewMode == SPEAK_VIEW_SCATTER) {
-        const float a = halAmountOf(pr);
-        const float on = (toneOn || stockOn) ? 1.0f : 0.0f;
-        float sr = on * a * kHalWeight[0] * scatR;
-        float sg = on * a * kHalWeight[1] * scatG;
-        float sb = on * a * kHalWeight[2] * scatB;
-        if (bake) {
-            float rr, rg, rb;
-            gamutToRec709Lin(cs, sr, sg, sb, rr, rg, rb);
-            sr = rr < 0.0f ? 0.0f : rr;
-            sg = rg < 0.0f ? 0.0f : rg;
-            sb = rb < 0.0f ? 0.0f : rb;
-            outR = encodeFromLinear(SPEAK_CS_REC709_G24, sr);
-            outG = encodeFromLinear(SPEAK_CS_REC709_G24, sg);
-            outB = encodeFromLinear(SPEAK_CS_REC709_G24, sb);
-        } else {
-            outR = encodeFromLinear(cs, sr);
-            outG = encodeFromLinear(cs, sg);
-            outB = encodeFromLinear(cs, sb);
-        }
-    }
-
-    // Isolated-grain view (spec 1B: "show grain-only" — the transparency ethic).
-    // 18% gray plus the EXACT grain increment this pixel received: the look is
-    // run with and without applyGrain and the linear difference sits on gray,
-    // delivered through the same output transform as the picture. Same honesty
-    // stance as the scatter view — never auto-gained, so subtle grain correctly
-    // looks subtle, and the matte's placement (matteSource) is directly visible.
-    if (pr.viewMode == SPEAK_VIEW_GRAIN) {
-        float pr0, pg0, pb0, pr1, pg1, pb1;
-        lookLinear(r, g, b, scatR, scatG, scatB, vignGain(x, y, W, H, pr),
-                   pr, stockLut, pr0, pg0, pb0);
-        softApplyPixel(pr0, pg0, pb0, softR, softG, softB, pr);
-        pr1 = pr0; pg1 = pg0; pb1 = pb0;
-        applyGrain(pr1, pg1, pb1, srcA, x, y, H, pr);
-        float gr = k18Gray + (pr1 - pr0);
-        float gg = k18Gray + (pg1 - pg0);
-        float gb = k18Gray + (pb1 - pb0);
-        if (bake) {
-            float rr, rg, rb;
-            gamutToRec709Lin(cs, gr, gg, gb, rr, rg, rb);
-            gr = rr < 0.0f ? 0.0f : rr;
-            gg = rg < 0.0f ? 0.0f : rg;
-            gb = rb < 0.0f ? 0.0f : rb;
-            outR = encodeFromLinear(SPEAK_CS_REC709_G24, gr);
-            outG = encodeFromLinear(SPEAK_CS_REC709_G24, gg);
-            outB = encodeFromLinear(SPEAK_CS_REC709_G24, gb);
-        } else {
-            gr = gr < 0.0f ? 0.0f : gr;
-            gg = gg < 0.0f ? 0.0f : gg;
-            gb = gb < 0.0f ? 0.0f : gb;
-            outR = encodeFromLinear(cs, gr);
-            outG = encodeFromLinear(cs, gg);
-            outB = encodeFromLinear(cs, gb);
-        }
-    }
-
-    // Isolated-bloom view: gray + the SIGNED bloom delta this pixel received
-    // (out - look). Bloom both gives and takes — the halo's lift is positive,
-    // the source's borrowed light is NEGATIVE — and showing the signed field
-    // on gray is what makes the conservation visible: the darkening at the
-    // source is the same light as the glow around it. Same honesty stance as
-    // the scatter and grain views: never auto-gained.
-    if (pr.viewMode == SPEAK_VIEW_BLOOM) {
-        float lr0, lg0, lb0, lr1, lg1, lb1;
-        lookLinear(r, g, b, scatR, scatG, scatB, vignGain(x, y, W, H, pr),
-                   pr, stockLut, lr0, lg0, lb0);
-        softApplyPixel(lr0, lg0, lb0, softR, softG, softB, pr);
-        applyGrain(lr0, lg0, lb0, srcA, x, y, H, pr);
-        lr1 = lr0; lg1 = lg0; lb1 = lb0;
-        bloomApplyPixel(lr1, lg1, lb1, bloomR, bloomG, bloomB, pr);
-        float gr = k18Gray + (lr1 - lr0);
-        float gg = k18Gray + (lg1 - lg0);
-        float gb = k18Gray + (lb1 - lb0);
-        if (bake) {
-            float rr, rg, rb;
-            gamutToRec709Lin(cs, gr, gg, gb, rr, rg, rb);
-            gr = rr < 0.0f ? 0.0f : rr;
-            gg = rg < 0.0f ? 0.0f : rg;
-            gb = rb < 0.0f ? 0.0f : rb;
-            outR = encodeFromLinear(SPEAK_CS_REC709_G24, gr);
-            outG = encodeFromLinear(SPEAK_CS_REC709_G24, gg);
-            outB = encodeFromLinear(SPEAK_CS_REC709_G24, gb);
-        } else {
-            gr = gr < 0.0f ? 0.0f : gr;
-            gg = gg < 0.0f ? 0.0f : gg;
-            gb = gb < 0.0f ? 0.0f : gb;
-            outR = encodeFromLinear(cs, gr);
-            outG = encodeFromLinear(cs, gg);
-            outB = encodeFromLinear(cs, gb);
-        }
-    }
-
-    // The Setup Guide view (v1.0, SPEC-1.0 §2): the recipe card, drawn by the
-    // kernel itself. It replaces the picture; the strip and scopes still
-    // overlay it below (they are chrome, and the strip's live matte state is
-    // exactly what the recipe asks the user to check).
-    if (pr.viewMode == SPEAK_VIEW_SETUP)
-        guidePixel(x, y, W, H, outR, outG, outB);
-
     // Scopes and the status strip render last, over any view (each owns its
-    // own corner). When the gate-weave / chromatic-aberration pass is live,
-    // speakFrame suppresses them here and overlays them AFTER the
-    // displacement — panel chrome does not weave.
-    if (drawScopes != 0) {
+    // own corner).
+    {
         float sr, sg, sb;
         if (hdScopePixel(x, y, W, H, pr, stockLut, stats, sr, sg, sb)) { outR = sr; outG = sg; outB = sb; }
         if (densityScopePixel(x, y, W, H, pr, stats, sr, sg, sb)) { outR = sr; outG = sg; outB = sb; }
@@ -2446,90 +1495,22 @@ static inline void processPixel(float r, float g, float b, float srcA,
 // Whole-frame CPU entry point (the reference the GPU kernels are ported from).
 // Interleaved RGBA float, row-major, y up (OFX-native buffer order).
 // ---------------------------------------------------------------------------
-// Builds the scatter pyramid for a frame. `arena` must hold
-// halArenaPixels(W,H)*3 floats and `scat` W*H*3. Only called when halation is
-// live — see speakFrame.
-inline void buildHalScatter(const float* src, int W, int H, const SpeakParams& pr,
-                            float* arena, float* scat)
-{
-    const int cs = pr.inputColorSpace;
-    const float th = pr.profile.halThresh;
-    // Level 0: the per-channel scene-linear highlight excess.
-    // THRESHOLD BEFORE DECIMATION — mean(max(0, l-t)) != max(0, mean(l)-t), so
-    // thresholding a downsampled level would scatter a different field than the
-    // one the physics names (and would leak sub-threshold light into the halo).
-    for (int y = 0; y < H; ++y)
-        for (int x = 0; x < W; ++x) {
-            const size_t i = (static_cast<size_t>(y) * W + x) * 4;
-            const size_t o = (static_cast<size_t>(y) * W + x) * 3;
-            // vignette first: light the lens never delivered cannot halate;
-            // and the exposure stage before it (M3): a stop more light is a
-            // stop more excess
-            const float vg = vignGain(x, y, W, H, pr);
-            float lr, lg, lb;
-            sceneLinear(cs, src[i + 0], src[i + 1], src[i + 2], vg, pr, lr, lg, lb);
-            arena[o + 0] = halExcess(lr, th);
-            arena[o + 1] = halExcess(lg, th);
-            arena[o + 2] = halExcess(lb, th);
-        }
-    const int nLev = halLevelCount(W, H);
-    for (int L = 1; L < nLev; ++L) {
-        int sw, sh, so, dw, dh, doff;
-        halLevelInfo(W, H, L - 1, sw, sh, so);
-        halLevelInfo(W, H, L,     dw, dh, doff);
-        for (int y = 0; y < dh; ++y)
-            for (int x = 0; x < dw; ++x) {
-                float v[3];
-                halDecimatePixel(arena, so, sw, sh, x, y, v);
-                const size_t o = (static_cast<size_t>(doff) + static_cast<size_t>(y) * dw + x) * 3;
-                arena[o + 0] = v[0]; arena[o + 1] = v[1]; arena[o + 2] = v[2];
-            }
-    }
-    // Coarse-to-fine accumulate, in place, one octave at a time.
-    const float sig = halSigmaPx(H, pr);
-    for (int L = nLev - 1; L >= 0; --L) {
-        int lw, lh, off;
-        halLevelInfo(W, H, L, lw, lh, off);
-        for (int y = 0; y < lh; ++y)
-            for (int x = 0; x < lw; ++x) {
-                float v[3];
-                halAccumPixel(arena, W, H, L, nLev, sig,
-                              kHalCoreFall, kHalSkirtFall, x, y, v);
-                const size_t o = (static_cast<size_t>(off) + static_cast<size_t>(y) * lw + x) * 3;
-                arena[o + 0] = v[0]; arena[o + 1] = v[1]; arena[o + 2] = v[2];
-            }
-    }
-    // Normalize level 0 into the scatter plane: sum(w) = 1 => energy preserved.
-    const float inv = 1.0f / halWeightSum(nLev, sig, kHalCoreFall, kHalSkirtFall);
-    for (size_t k = 0; k < static_cast<size_t>(W) * H * 3; ++k) scat[k] = arena[k] * inv;
-}
-
-// Builds the BLOOM pyramid for a frame, on the LOOK's working-linear output
-// (`lookBuf`, W*H*3 — the image the projector sees, grain included). No
-// threshold, broader skirt, veil weight on the coarsest level; see the bloom
-// header block for why this is its own build rather than a re-read of
-// halation's scene-referred excess pyramid. Same arena contract as
-// buildHalScatter; only called when bloom is live — see speakFrame.
+// Builds the softening pyramid for a frame. `arena` must hold
+// halArenaPixels(W,H)*3 floats and `scat` W*H*3.
 inline float bloomFinite(float v)
 {
     // One EXR hole or upstream divide must stay ONE bad pixel. Without this,
     // the pyramid's mean-preserving decimation carries a NaN into every
-    // level, the frame-mean veil adds it to every pixel (0*NaN is still
-    // NaN, so even veil 0 doesn't opt out), and bloomApplyPixel's lerp
-    // blanks the whole frame — measured, one texel to 24576/24576. Halation
-    // contains the same pixel by accident of halExcess's comparison; bloom
-    // contains it here, on purpose.
+    // level and the softening mix blanks most of the frame.
     return (v == v && v <= 3.402823e38f && v >= -3.402823e38f) ? v : 0.0f;
 }
 
-// Builds the SOFTENING blur (M3) on the look WITHOUT grain (`lookBuf`, W*H*3).
-// The same decimate / accumulate machinery as bloom, at softSigmaPx with the
-// steep kSoftSkirtFall profile, no veil; normalized by the weight sum so the
-// blur is mean-preserving. The source passes through bloomFinite, exactly as
-// bloom's does: unguarded, one NaN/Inf pixel reaches every coarse level and
-// the mixture blanks most of the frame (measured: 14884/24576 pixels from one
-// NaN; G58). Same arena contract; only called when Softening is live — see
-// speakFrame.
+// Builds the SOFTENING blur (M3) on the look (`lookBuf`, W*H*3): the scatter
+// pyramid at softSigmaPx with the steep kSoftSkirtFall profile, normalized by
+// the weight sum so the blur is mean-preserving. The source passes through
+// bloomFinite: unguarded, one NaN/Inf pixel reaches every coarse level and the
+// mixture blanks most of the frame (measured: 14884/24576 pixels from one NaN;
+// G58). Only called when Softening is live — see speakFrame.
 inline void buildSoftScatter(const float* lookBuf, int W, int H, const SpeakParams& pr,
                              float* arena, float* scat)
 {
@@ -2566,61 +1547,6 @@ inline void buildSoftScatter(const float* lookBuf, int W, int H, const SpeakPara
     for (size_t k = 0; k < n0; ++k) scat[k] = arena[k] * inv;
 }
 
-inline void buildBloomScatter(const float* lookBuf, int W, int H, const SpeakParams& pr,
-                              float* arena, float* scat)
-{
-    const size_t n0 = static_cast<size_t>(W) * H * 3;
-    for (size_t k = 0; k < n0; ++k) arena[k] = bloomFinite(lookBuf[k]);
-    const int nLev = halLevelCount(W, H);
-    for (int L = 1; L < nLev; ++L) {
-        int sw, sh, so, dw, dh, doff;
-        halLevelInfo(W, H, L - 1, sw, sh, so);
-        halLevelInfo(W, H, L,     dw, dh, doff);
-        for (int y = 0; y < dh; ++y)
-            for (int x = 0; x < dw; ++x) {
-                float v[3];
-                halDecimatePixel(arena, so, sw, sh, x, y, v);
-                const size_t o = (static_cast<size_t>(doff) + static_cast<size_t>(y) * dw + x) * 3;
-                arena[o + 0] = v[0]; arena[o + 1] = v[1]; arena[o + 2] = v[2];
-            }
-    }
-    // The veil's source: the frame mean, i.e. the decimation chain taken to
-    // its logical end. Computed over the coarsest level BEFORE the in-place
-    // accumulate overwrites it (each level is mean-preserving, so this is the
-    // frame mean up to the border-clamp reweighting every level shares).
-    const float sig  = bloomSigmaPx(H, pr);
-    const float veil = bloomVeilAdd(nLev, sig, pr);
-    float meanC[3] = { 0.0f, 0.0f, 0.0f };
-    {
-        int cw, ch, coff;
-        halLevelInfo(W, H, nLev - 1, cw, ch, coff);
-        for (int y = 0; y < ch; ++y)
-            for (int x = 0; x < cw; ++x) {
-                const size_t o = (static_cast<size_t>(coff) + static_cast<size_t>(y) * cw + x) * 3;
-                meanC[0] += arena[o + 0]; meanC[1] += arena[o + 1]; meanC[2] += arena[o + 2];
-            }
-        const float invN = 1.0f / (static_cast<float>(cw) * static_cast<float>(ch));
-        meanC[0] *= invN; meanC[1] *= invN; meanC[2] *= invN;
-    }
-    for (int L = nLev - 1; L >= 0; --L) {
-        int lw, lh, off;
-        halLevelInfo(W, H, L, lw, lh, off);
-        for (int y = 0; y < lh; ++y)
-            for (int x = 0; x < lw; ++x) {
-                float v[3];
-                halAccumPixel(arena, W, H, L, nLev, sig,
-                              kHalCoreFall, kBloomSkirtFall, x, y, v);
-                const size_t o = (static_cast<size_t>(off) + static_cast<size_t>(y) * lw + x) * 3;
-                arena[o + 0] = v[0]; arena[o + 1] = v[1]; arena[o + 2] = v[2];
-            }
-    }
-    // Normalize profile + veil together: S = (mixture + w_veil*mean) / (Sum w + w_veil).
-    const float base = halWeightSum(nLev, sig, kHalCoreFall, kBloomSkirtFall);
-    const float inv  = 1.0f / (base + veil);
-    for (size_t k = 0; k < n0; ++k)
-        scat[k] = (arena[k] + veil * meanC[k % 3]) * inv;
-}
-
 // `stockLut` is the loaded stock's SpeakStockTables buffer; it is read only
 // in Stock LUT mode (stockMode != 0) and may be null otherwise.
 inline void speakFrame(const float* src, int W, int H, const SpeakParams& pr, float* dst,
@@ -2629,19 +1555,12 @@ inline void speakFrame(const float* src, int W, int H, const SpeakParams& pr, fl
     // Heap, not stack: SPEAK_STATS_UINTS is 36994 uints = ~148 KB, which is at
     // or past the default stack limit on some hosts' worker threads.
     std::vector<uint32_t> stats(SPEAK_STATS_UINTS, 0u);
-    std::vector<float> arena, scat;
-    const bool hal = halActive(pr) || (pr.viewMode == SPEAK_VIEW_SCATTER);
-    if (hal) {
-        arena.assign(static_cast<size_t>(halArenaPixels(W, H)) * 3, 0.0f);
-        scat.assign(static_cast<size_t>(W) * H * 3, 0.0f);
-        buildHalScatter(src, W, H, pr, arena.data(), scat.data());
-    }
-    const float* sc = hal ? scat.data() : nullptr;
 
-    // Softening (M3) blurs the look WITHOUT grain (see the SOFTENING block),
-    // so it builds its own pyramid on that field first; the arena is then
-    // free again for bloom.
-    std::vector<float> lookBuf, softScat;
+    // Softening (M3) blurs the look, so it builds its pyramid on that field
+    // first. The per-pixel look is recomputed in processPixel rather than read
+    // back from this buffer — a pure function of the same inputs, so the two
+    // cannot disagree, and the GPU ports keep the same shape.
+    std::vector<float> arena, lookBuf, softScat;
     const bool soft = softActive(pr);
     if (soft) {
         lookBuf.assign(static_cast<size_t>(W) * H * 3, 0.0f);
@@ -2650,103 +1569,28 @@ inline void speakFrame(const float* src, int W, int H, const SpeakParams& pr, fl
                 const size_t i = (static_cast<size_t>(y) * W + x) * 4;
                 const size_t j = (static_cast<size_t>(y) * W + x) * 3;
                 float lr, lg, lb;
-                lookLinear(src[i + 0], src[i + 1], src[i + 2],
-                           sc ? sc[j + 0] : 0.0f, sc ? sc[j + 1] : 0.0f,
-                           sc ? sc[j + 2] : 0.0f,
-                           vignGain(x, y, W, H, pr), pr, stockLut, lr, lg, lb);
+                lookLinear(src[i + 0], src[i + 1], src[i + 2], pr, stockLut, lr, lg, lb);
                 lookBuf[j + 0] = lr; lookBuf[j + 1] = lg; lookBuf[j + 2] = lb;
             }
-        if (arena.empty())
-            arena.assign(static_cast<size_t>(halArenaPixels(W, H)) * 3, 0.0f);
+        arena.assign(static_cast<size_t>(halArenaPixels(W, H)) * 3, 0.0f);
         softScat.assign(static_cast<size_t>(W) * H * 3, 0.0f);
         buildSoftScatter(lookBuf.data(), W, H, pr, arena.data(), softScat.data());
     }
     const float* ss = soft ? softScat.data() : nullptr;
 
-    // Bloom scatters the LOOK's output (softening and grain included), so its
-    // pyramid needs the look field first. The per-pixel look is recomputed in
-    // processPixel rather than read back from this buffer — a pure function of
-    // the same inputs, so the two cannot disagree, and the GPU ports keep the
-    // same shape (their main pass stays a pure per-pixel kernel).
-    std::vector<float> bloomScat;
-    const bool blm = bloomActive(pr);
-    if (blm) {
-        lookBuf.assign(static_cast<size_t>(W) * H * 3, 0.0f);
-        for (int y = 0; y < H; ++y)
-            for (int x = 0; x < W; ++x) {
-                const size_t i = (static_cast<size_t>(y) * W + x) * 4;
-                const size_t j = (static_cast<size_t>(y) * W + x) * 3;
-                float lr, lg, lb;
-                lookLinear(src[i + 0], src[i + 1], src[i + 2],
-                           sc ? sc[j + 0] : 0.0f, sc ? sc[j + 1] : 0.0f,
-                           sc ? sc[j + 2] : 0.0f,
-                           vignGain(x, y, W, H, pr), pr, stockLut, lr, lg, lb);
-                if (ss) softApplyPixel(lr, lg, lb, ss[j + 0], ss[j + 1], ss[j + 2], pr);
-                applyGrain(lr, lg, lb, src[i + 3], x, y, H, pr);
-                lookBuf[j + 0] = lr; lookBuf[j + 1] = lg; lookBuf[j + 2] = lb;
-            }
-        if (arena.empty())
-            arena.assign(static_cast<size_t>(halArenaPixels(W, H)) * 3, 0.0f);
-        bloomScat.assign(static_cast<size_t>(W) * H * 3, 0.0f);
-        buildBloomScatter(lookBuf.data(), W, H, pr, arena.data(), bloomScat.data());
-    }
-    const float* bs = blm ? bloomScat.data() : nullptr;
-
-    // The parade measures the PRE-weave picture: a rigid sub-pixel shift
-    // does not change which densities exist, only where they sit. Measured
-    // bound: at UI-max weave the registration error is ~0.32 of a parade
-    // column bucket on 16:9 and can reach ~1.02 buckets on a portrait
-    // frame's worst wander — visible never, arguable once. Stated, not
-    // hidden.
-    computeStats(src, sc, ss, bs, W, H, pr, stockLut, stats.data());   // measure the frame, then render
-    // The last spatial pass: gate weave and/or chromatic aberration (M3).
-    const bool weave = weaveActive(pr) || caActive(pr);
-    const int drawScopes = weave ? 0 : 1;
+    computeStats(src, ss, W, H, pr, stockLut, stats.data());   // measure the frame, then render
     for (int y = 0; y < H; ++y) {
         for (int x = 0; x < W; ++x) {
             const size_t i = (static_cast<size_t>(y) * W + x) * 4;
             const size_t j = (static_cast<size_t>(y) * W + x) * 3;
             float oR, oG, oB;
-            processPixel(src[i + 0], src[i + 1], src[i + 2], src[i + 3],
-                         sc ? sc[j + 0] : 0.0f, sc ? sc[j + 1] : 0.0f, sc ? sc[j + 2] : 0.0f,
+            processPixel(src[i + 0], src[i + 1], src[i + 2],
                          ss ? ss[j + 0] : 0.0f, ss ? ss[j + 1] : 0.0f, ss ? ss[j + 2] : 0.0f,
-                         bs ? bs[j + 0] : 0.0f, bs ? bs[j + 1] : 0.0f, bs ? bs[j + 2] : 0.0f,
-                         x, y, W, H, pr, stats.data(), stockLut, drawScopes, oR, oG, oB);
+                         x, y, W, H, pr, stats.data(), stockLut, oR, oG, oB);
             dst[i + 0] = oR;
             dst[i + 1] = oG;
             dst[i + 2] = oB;
-            dst[i + 3] = pr.maskExternal ? 1.0f : src[i + 3];   // opaque when an external key drives the matte; else passthrough
-        }
-    }
-    if (weave) {
-        // The gate displaces the finished picture — grain, bloom and all —
-        // as one rigid sub-pixel move, with R and B additionally scaled about
-        // the centre by the lens's lateral colour (M3); then the scopes are
-        // drawn on top, pinned (they are panel chrome, not picture).
-        float wdx, wdy;
-        weaveDisp(pr, H, wdx, wdy);
-        const float k = caScale(W, H, pr);
-        std::vector<float> pre(dst, dst + static_cast<size_t>(W) * H * 4);
-        for (int y = 0; y < H; ++y)
-            for (int x = 0; x < W; ++x) {
-                const size_t i = (static_cast<size_t>(y) * W + x) * 4;
-                opticsSamplePixel(pre.data(), W, H, x, y, wdx, wdy, k, &dst[i]);
-            }
-        if (pr.scopeHD != 0 || pr.scopeDensity != 0 || pr.statusStrip != 0) {
-            for (int y = 0; y < H; ++y)
-                for (int x = 0; x < W; ++x) {
-                    const size_t i = (static_cast<size_t>(y) * W + x) * 4;
-                    float sr, sg, sb;
-                    if (hdScopePixel(x, y, W, H, pr, stockLut, stats.data(), sr, sg, sb)) {
-                        dst[i + 0] = sr; dst[i + 1] = sg; dst[i + 2] = sb;
-                    }
-                    if (densityScopePixel(x, y, W, H, pr, stats.data(), sr, sg, sb)) {
-                        dst[i + 0] = sr; dst[i + 1] = sg; dst[i + 2] = sb;
-                    }
-                    if (statusStripPixel(x, y, W, H, pr, sr, sg, sb)) {
-                        dst[i + 0] = sr; dst[i + 1] = sg; dst[i + 2] = sb;
-                    }
-                }
+            dst[i + 3] = src[i + 3];   // alpha passes through
         }
     }
 }
@@ -2776,32 +1620,7 @@ static inline SpeakProfile neutralProfile()
     for (int k = 0; k < 9; ++k) p.dyeCouple[k] = 0.0f;
     p.printerMaster = 0.0f;
     p.splitPivot = 0.0f; p.splitBalance = 0.5f;
-    // Halation: OFF by default (amount 0 => bit-exact identity, and the whole
-    // multi-pass scatter chain is skipped). The radius default is a modelled
-    // characteristic scale, not a measured stock: base-reflection geometry puts
-    // the TIR onset around 2*t*tan(asin(1/n)) ~ 0.23 mm for a 0.13 mm base,
-    // ~1% of a Super-35 frame. That sets the ORDER of the default; it is not a
-    // precision claim, and the hint does not make one.
-    p.halAmount = 0.0f; p.halRadius = 1.0f; p.halThresh = 0.6f;
-    // Grain: OFF by default (amount 0 => bit-exact identity). The size default
-    // is the Super 35 gauge pitch, ~0.15% of frame height (~1.6 px at 1080p,
-    // ~3.2 px at UHD — the same physical size on the frame at both, which is
-    // the point), so amount 1.0 at the default size is the M1 reference.
-    // Roughness / Softness default to 0 (the plain bandpass).
-    p.grainAmount = 0.0f; p.grainSize = 0.15f; p.grainRough = 0.0f; p.grainSoft = 0.0f;
-    p.grainColor = 0.3f;
-    // Bloom: OFF by default (amount 0 => bit-exact identity). Radius and veil
-    // are MODELLED defaults for a clean projection path — a wider spread than
-    // halation's base-reflection ring (glare comes from the whole optical
-    // train) and a small veil share. No lens was measured; the hints say so.
-    p.bloomAmount = 0.0f; p.bloomRadius = 4.0f; p.bloomVeil = 0.10f;
-    // Vignette: OFF by default. The field default is a normal lens's
-    // half-diagonal (~27 deg); MODELLED, the hint says so.
-    p.vignAmount = 0.0f; p.vignField = 27.0f;
-    // Gate weave: OFF by default. Amplitude default when enabled is small on
-    // purpose (0.05% of height ~ 0.5px at 1080p); MODELLED.
-    p.weaveAmount = 0.0f; p.weaveSpeed = 1.0f;
-    p.systemGamma = 1.6f; p.residualLUT = 0; p.profileVersion = 1; p._pad0 = 0;
+    p.systemGamma = 1.6f; p.residualLUT = 0; p.profileVersion = 2; p._pad0 = 0;
     return p;
 }
 
@@ -2883,74 +1702,6 @@ static inline void stockHandleDefaults(int preset, float& contrast,
     contrast = 1.0f;
     shoulder = p.prnShoulder[0];
     toe      = p.prnToe[0];
-}
-
-// ---------------------------------------------------------------------------
-// FILM GAUGE PRESETS (M1; extends the v1.0 Format presets, SPEC-1.0 §3) —
-// six frames.
-//
-// The halation radius is a PHYSICAL size on the film, so its %-of-frame-
-// height value scales inversely with the gauge's frame height: the ~0.23 mm
-// base-reflection (TIR) ring already modelled in neutralProfile, divided by
-// each gauge's camera-aperture height:
-//     Super 8             4.01 mm
-//     16mm                7.49 mm
-//     Super 16            7.41 mm
-//     35mm 2-perf         9.35 mm
-//     Super 35, 4-perf   18.66 mm   (the reference: grain amount 1.0)
-//     65mm, 5-perf      23.01 mm
-//
-// The GRAIN columns are MODELLED values, not geometry. A smaller frame is
-// magnified more to fill the same screen, so its grain reads louder and
-// coarser; with G = (18.66 / h)^0.8 (the magnification with a softened
-// exponent — viewers and scanners average part of it away):
-//     amount     = G                         Super 8 ~3.4, 16mm ~2.1, 65mm ~0.85
-//     size %H    = 0.148 * G                 Super 35 0.148% (~1.6 px at 1080p,
-//                                            ~27.6 um on the S35 frame);
-//                                            Super 8 ~0.51% (~5.5 px)
-//     roughness  = min(0.8, 0.3 * (G - 1)),  0 for G <= 1
-//                                            Super 8 ~0.73, 16mm ~0.32
-// The size uses the softened exponent, not the physical 1/h, because a
-// physical scaling only grew soft blobs on the big magnifications (the M1
-// Super 8 render read as smeared colour, not grain); the roughness puts the
-// pixel-scale bite back that a magnified real clump edge keeps. Softness is
-// written 0 by the applier. Gated: G47 pins every formula, the halation
-// size% x height == const, and monotonicity; G49 pins the reference strength.
-// ---------------------------------------------------------------------------
-#define SPEAK_FMT_LEAVE   0   // "leave as set" — the preset applier's rest state
-#define SPEAK_FMT_S8      1
-#define SPEAK_FMT_16MM    2
-#define SPEAK_FMT_S16     3
-#define SPEAK_FMT_2PERF   4
-#define SPEAK_FMT_S35     5
-#define SPEAK_FMT_65MM    6
-
-static inline float formatHeightMm(int fmt)
-{
-    if (fmt == SPEAK_FMT_S8)    return 4.01f;
-    if (fmt == SPEAK_FMT_16MM)  return 7.49f;
-    if (fmt == SPEAK_FMT_S16)   return 7.41f;
-    if (fmt == SPEAK_FMT_2PERF) return 9.35f;
-    if (fmt == SPEAK_FMT_S35)   return 18.66f;
-    if (fmt == SPEAK_FMT_65MM)  return 23.01f;
-    return 0.0f;
-}
-static const float kFmtGrainPct  = 0.148f;  // Super 35 grain pitch, % of height (MODELLED)
-static const float kFmtHalMm     = 0.23f;   // TIR onset ring (see neutralProfile)
-static const float kFmtRefHeight = 18.66f;  // Super 35 4-perf: grain amount 1.0
-static const float kFmtGrainExp  = 0.8f;    // softened magnification exponent (MODELLED)
-
-static inline void formatDefaults(int fmt, float& grainSizePct, float& halRadiusPct,
-                                  float& grainAmount, float& grainRough)
-{
-    const float h = formatHeightMm(fmt);
-    grainRough = 0.0f;
-    if (h <= 0.0f) { grainSizePct = 0.0f; halRadiusPct = 0.0f; grainAmount = 0.0f; return; }
-    const float G = std::pow(kFmtRefHeight / h, kFmtGrainExp);
-    grainAmount  = G;
-    grainSizePct = kFmtGrainPct * G;
-    grainRough   = G <= 1.0f ? 0.0f : std::fmin(0.8f, 0.3f * (G - 1.0f));
-    halRadiusPct = kFmtHalMm / h * 100.0f;
 }
 
 } // namespace speakcore

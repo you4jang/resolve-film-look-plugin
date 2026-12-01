@@ -5,6 +5,8 @@ DaVinci Resolve 무료판에서 Studio 전용 Film Look Creator에 버금가는 
 - 작성일: 2026-11-29
 - 상태: 초안(v0.2, 2026-11-29 소스 대조 검토 반영)
 
+> **2026-12-01 범위 변경(플러그인 v0.2.0):** 모던 필름 룩으로 범위를 좁혔습니다. 할레이션, 블룸, 그레인, Film Gauge, 비네팅, 색수차, gate weave, flicker, 그레인 매트와 Setup Guide는 코드에서 뺐습니다. 이 문서의 해당 설계 내용은 v0.1.0 기록으로 남겨 둡니다. 현재 구성은 [CHANGELOG.md](../CHANGELOG.md)와 [USAGE.md](USAGE.md)를 기준으로 합니다.
+
 ## 1. 목표와 범위
 
 ### 1-1. 목표

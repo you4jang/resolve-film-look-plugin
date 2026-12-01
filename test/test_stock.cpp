@@ -83,9 +83,8 @@ static SpeakParams goldenParams(int k)
     p.inputColorSpace = SPEAK_CS_REC709_G24;
     p.outputMode = SPEAK_OUT_WORKING;
     p.viewMode = SPEAK_VIEW_RESULT;
-    p.enableTone = 1; p.enableDye = 1; p.enableSplit = 1; p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 0;
+    p.enableTone = 1; p.enableDye = 1; p.enableSplit = 1; p.enableDiffusion = 0;
     p.profile = speakcore::stockProfile(SPEAK_STOCK_NEUTRAL);
-    p.frameIndex = 7;
     switch (k) {
     case 0: p.strength = 0.0f; break;                                     // plugin defaults: identity
     case 1: p.strength = 1.0f; p.inputColorSpace = SPEAK_CS_DWG_INTERMEDIATE; break;
@@ -94,23 +93,12 @@ static SpeakParams goldenParams(int k)
             for (int c = 0; c < 3; ++c) { p.profile.subSat[c] = 0.6f; p.profile.subSatKnee[c] = 2.2f; }
             speakcore::setDyeCoupler(p.profile, 0.8f);
             p.profile.splitShadow[2] = 0.05f; p.profile.splitHigh[0] = -0.04f; break;
-    case 3: p.strength = 1.0f; p.inputColorSpace = SPEAK_CS_DWG_INTERMEDIATE; p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1;
-            p.profile.halAmount = 0.8f; p.profile.halRadius = 3.0f; p.profile.halThresh = 0.3f;
-            p.enableGrain = 1; p.profile.grainAmount = 1.5f; p.profile.grainRough = 0.3f;
-            p.profile.bloomAmount = 0.3f; p.profile.vignAmount = 0.5f; break;
-    case 4: p.strength = 1.0f; p.inputColorSpace = SPEAK_CS_ACESCCT; p.outputMode = SPEAK_OUT_BAKE_REC709;
+    default: p.strength = 1.0f; p.inputColorSpace = SPEAK_CS_ACESCCT; p.outputMode = SPEAK_OUT_BAKE_REC709;
             p.profile = speakcore::stockProfile(SPEAK_STOCK_CHROME); break;
-    case 5: p.strength = 1.0f; p.scopeHD = 1; p.scopeDensity = 1; p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1;
-            p.profile.weaveAmount = 0.2f; p.profile.halAmount = 0.5f; break;
-    case 6: p.strength = 1.0f; p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.profile.halAmount = 1.0f; p.profile.halThresh = 0.2f;
-            p.viewMode = SPEAK_VIEW_SCATTER; break;
-    case 7: p.strength = 1.0f; p.enableGrain = 1; p.profile.grainAmount = 2.0f; p.viewMode = SPEAK_VIEW_GRAIN; break;
-    default: p.strength = 0.5f; p.enableTone = 0; p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.profile.bloomAmount = 0.5f;
-             p.viewMode = SPEAK_VIEW_BLOOM; break;
     }
     return p;
 }
-static const int kGoldenCount = 9;
+static const int kGoldenCount = 4;
 static uint64_t goldenHash(const std::vector<float>& v)
 {
     uint64_t h = 1469598103934665603ull;
@@ -130,7 +118,7 @@ static SpeakParams stockParams(int index, int cs)
     p.inputColorSpace = cs;
     p.outputMode = SPEAK_OUT_WORKING;
     p.viewMode = SPEAK_VIEW_RESULT;
-    p.enableTone = 0; p.enableDye = 1; p.enableSplit = 1; p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 0;
+    p.enableTone = 0; p.enableDye = 1; p.enableSplit = 1; p.enableDiffusion = 0;
     p.strength = 1.0f;
     p.profile = stockProfile(SPEAK_STOCK_NEUTRAL);
     p.stockMode = SPEAK_STOCKMODE_LUT;
@@ -317,10 +305,12 @@ static void gateSlotWeights()
 }
 
 // ------------------------------------------------- S4 Parametric == M1
+// The four M1 configurations that use no removed module (grain, halation,
+// bloom, vignette, weave, the isolated views), with the hashes recorded from
+// the M1 build: the colour path is bit-identical after the removal.
 static const uint64_t kGoldenM1[kGoldenCount] = {
     0x141886af73233261ull, 0xd68d9308f938ad9bull, 0x9989060bcaa641f3ull,
-    0xb8df2e2af6a3c4f4ull, 0x1d99a4dee7f7bd48ull, 0xe591e57704cd63fdull,
-    0xfcf0341e265a94f2ull, 0xeab314f219b43d93ull, 0xbef610db9e868ca8ull,
+    0x1d99a4dee7f7bd48ull,
 };
 static void gateParametricM1()
 {
@@ -338,8 +328,8 @@ static void gateParametricM1()
         speakFrame(src.data(), W, H, p, dst.data(), g_tables.empty() ? nullptr : g_tables[3].data.data());
         if (goldenHash(dst) == kGoldenM1[k]) ++sameJunk;
     }
-    check(same == kGoldenCount, "9 M1 configurations reproduce their recorded output hash", fmt("(%.0f/9)", same));
-    check(sameJunk == kGoldenCount, "... and stay identical with stock fields and tables set", fmt("(%.0f/9)", sameJunk));
+    check(same == kGoldenCount, "4 M1 configurations reproduce their recorded output hash", fmt("(%.0f/4)", same));
+    check(sameJunk == kGoldenCount, "... and stay identical with stock fields and tables set", fmt("(%.0f/4)", sameJunk));
 }
 
 // ---------------------------------------------------------------- S5 load
@@ -394,56 +384,12 @@ static void gateIdentity()
     std::vector<float> src = goldenFrame(W, H), dst(src.size());
     SpeakParams p = stockParams(3, SPEAK_CS_REC709_G24);
     p.strength = 0.0f;
-    p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.profile.halAmount = 1.0f;
+    p.enableDiffusion = 1; p.soften = 1.0f;
     speakFrame(src.data(), W, H, p, dst.data(), g_tables[3].data.data());
     check(std::memcmp(src.data(), dst.data(), src.size() * sizeof(float)) == 0, "bit-exact pass-through");
     p.strength = 1.0f;
     speakFrame(src.data(), W, H, p, dst.data(), g_tables[3].data.data());
     check(std::memcmp(src.data(), dst.data(), src.size() * sizeof(float)) != 0, "strength 1 changes the frame");
-}
-
-// ------------------------------------------------------------ S7 halation
-static void gateHalation()
-{
-    printf("S7 halation in Stock LUT mode\n");
-    const int W = 96, H = 64;
-    const int idx = stockIndex("kodak-vision3-500t");
-    std::vector<float> src(static_cast<size_t>(W) * H * 4);
-    for (int y = 0; y < H; ++y)
-        for (int x = 0; x < W; ++x) {
-            const size_t i = (static_cast<size_t>(y) * W + x) * 4;
-            const float d2 = float((x - 40) * (x - 40) + (y - 32) * (y - 32));
-            const float v = d2 < 9.0f ? 16.0f : 0.05f;
-            src[i + 0] = v; src[i + 1] = v; src[i + 2] = v; src[i + 3] = 1.0f;
-        }
-    SpeakParams p = stockParams(idx, SPEAK_CS_LINEAR);
-    p.enableTone = 0;                       // no Parametric spine
-    p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.profile.halAmount = 1.0f; p.profile.halRadius = 3.0f; p.profile.halThresh = 0.6f;
-    check(halActive(p), "halActive with Film Tone off in Stock LUT mode");
-    SpeakParams p0 = p;
-    p0.profile.halAmount = 0.0f;
-    const float* lut = g_tables[idx].data.data();
-    std::vector<float> a(src.size()), b(src.size());
-    speakFrame(src.data(), W, H, p, a.data(), lut);
-    speakFrame(src.data(), W, H, p0, b.data(), lut);
-    const size_t ring = (static_cast<size_t>(32) * W + 48) * 4;   // 8 px right of the source
-    check(a[ring] > b[ring] * 1.05f && a[ring] - b[ring] > a[ring + 2] - b[ring + 2],
-          "amount 1 brightens the surround, red more than blue",
-          fmt("(R %.4f vs %.4f, B gain %.4f)", a[ring], b[ring], a[ring + 2] - b[ring + 2]));
-    // the re-exposure is the NEGATIVE's input: out == stockLook(lin + a w scat)
-    std::vector<float> arena(static_cast<size_t>(halArenaPixels(W, H)) * 3), scat(static_cast<size_t>(W) * H * 3);
-    buildHalScatter(src.data(), W, H, p, arena.data(), scat.data());
-    const size_t j = (static_cast<size_t>(32) * W + 48) * 3;
-    float o[3];
-    stockLook(lut, p, src[ring] + kHalWeight[0] * scat[j], src[ring + 1] + kHalWeight[1] * scat[j + 1],
-              src[ring + 2] + kHalWeight[2] * scat[j + 2], o[0], o[1], o[2]);
-    const double d = std::max(std::fabs(o[0] - a[ring]), std::max(std::fabs(o[1] - a[ring + 1]), std::fabs(o[2] - a[ring + 2])));
-    check(d < 1e-6, "pixel == stock tables applied to (scene + scatter)", fmt("(max diff %.2e)", d));
-    SpeakParams pv = p;
-    pv.viewMode = SPEAK_VIEW_SCATTER;
-    std::vector<float> v(src.size());
-    speakFrame(src.data(), W, H, pv, v.data(), lut);
-    check(v[ring] > 0.0f, "the isolated scatter view shows the halo in Stock LUT mode");
 }
 
 // ------------------------------------------------------------ S8 directions
@@ -707,10 +653,12 @@ static void gateInputSpaces()
 // ------------------------------------------- S14 M3 fields at 0 == M2
 // M2 golden Stock LUT configurations (shared verbatim by the generator and test_stock.cpp).
 // Indices into speakstock::kStocks: 3 = Vision3 500T, 6 = Portra 400, 10 = Ektachrome E100, 11 = Tri-X 400.
-static const int kGoldenStockCount = 7;
+// Only the configurations that use no removed module are kept (the 500T
+// plain case and the Portra scopes + dye + split case).
+static const int kGoldenStockCount = 2;
 static int goldenStockIndex(int k)
 {
-    static const int idx[kGoldenStockCount] = { 3, 3, 6, 11, 10, 3, 6 };
+    static const int idx[kGoldenStockCount] = { 3, 6 };
     return idx[k];
 }
 static SpeakParams goldenStockParams(int k, const speakstock::Tables& t)
@@ -719,40 +667,23 @@ static SpeakParams goldenStockParams(int k, const speakstock::Tables& t)
     p.inputColorSpace = SPEAK_CS_REC709_G24;
     p.outputMode = SPEAK_OUT_WORKING;
     p.viewMode = SPEAK_VIEW_RESULT;
-    p.enableTone = 0; p.enableDye = 1; p.enableSplit = 1; p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 0;
+    p.enableTone = 0; p.enableDye = 1; p.enableSplit = 1; p.enableDiffusion = 0;
     p.profile = speakcore::stockProfile(SPEAK_STOCK_NEUTRAL);
     p.strength = 1.0f;
-    p.frameIndex = 7;
     p.stockMode = SPEAK_STOCKMODE_LUT;
     t.applyTo(p);
     switch (k) {
     case 0: break;                                                        // 500T, plain
-    case 1: p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.enableGrain = 1;                        // 500T, every optics module
-            p.profile.halAmount = 0.8f; p.profile.halRadius = 2.0f; p.profile.halThresh = 0.4f;
-            p.profile.grainAmount = 1.2f; p.profile.grainRough = 0.2f;
-            p.profile.bloomAmount = 0.3f; p.profile.bloomVeil = 0.1f;
-            p.profile.vignAmount = 0.5f; p.profile.vignField = 30.0f;
-            p.profile.weaveAmount = 0.2f; p.stockPush = 0.5f;
-            p.profile.printerLights[0] = 2.0f; p.profile.printerLights[2] = -1.0f; p.profile.printerMaster = 0.5f; break;
-    case 2: p.inputColorSpace = SPEAK_CS_DWG_INTERMEDIATE; p.strength = 0.8f;   // Portra, scopes, dye + split
+    default: p.inputColorSpace = SPEAK_CS_DWG_INTERMEDIATE; p.strength = 0.8f;   // Portra, scopes, dye + split
             p.scopeHD = 1; p.scopeDensity = 1;
             for (int c = 0; c < 3; ++c) { p.profile.subSat[c] = 0.5f; p.profile.subSatKnee[c] = 2.2f; }
             p.profile.splitShadow[2] = 0.05f; p.profile.splitHigh[0] = -0.04f; break;
-    case 3: p.inputColorSpace = SPEAK_CS_ACESCCT; p.outputMode = SPEAK_OUT_BAKE_REC709;   // Tri-X baked, grain
-            p.enableGrain = 1; p.profile.grainAmount = 2.0f; p.profile.grainColor = 0.0f; break;
-    case 4: p.viewMode = SPEAK_VIEW_SPLIT; p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1;          // E100 split view (weave pinned)
-            p.profile.weaveAmount = 0.3f; p.profile.vignAmount = 0.6f; break;
-    case 5: p.viewMode = SPEAK_VIEW_GRAIN; p.enableGrain = 1; p.profile.grainAmount = 1.0f; break;
-    default: p.viewMode = SPEAK_VIEW_BLOOM; p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.profile.bloomAmount = 0.5f;
-             p.profile.halAmount = 0.6f; p.profile.halThresh = 0.5f; break;
     }
     return p;
 }
 // Recorded from the M2 build (commit c9e569a) before any M3 change.
 static const uint64_t kGoldenM2Stock[kGoldenStockCount] = {
-    0x8d185f8f56716d3cull, 0xc8e7a3c2c0e6a895ull, 0xf4c42a4b2125ac90ull,
-    0x7c7e75b2cf1bf041ull, 0x7033e05e7e4a0cecull, 0x29f6ce3bbbda0dd3ull,
-    0x27b56630f20a8c13ull,
+    0x8d185f8f56716d3cull, 0xf4c42a4b2125ac90ull,
 };
 static void gateStockM2()
 {
@@ -765,20 +696,20 @@ static void gateStockM2()
         SpeakParams p = goldenStockParams(k, t);
         speakFrame(src.data(), W, H, p, dst.data(), t.data.data());
         if (goldenHash(dst) == kGoldenM2Stock[k]) ++same;
-        // the speed control is inert while its amount is 0 (it has no default effect)
-        p.flickerSpeed = 3.7f;
+        // a Softening amount is inert while the Diffusion group is off
+        p.soften = 0.7f;
         speakFrame(src.data(), W, H, p, dst.data(), t.data.data());
         if (goldenHash(dst) == kGoldenM2Stock[k]) ++sameInert;
     }
-    check(same == kGoldenStockCount, "7 M2 Stock LUT configurations reproduce their recorded output hash",
-          fmt("(%.0f/7)", same));
-    check(sameInert == kGoldenStockCount, "... and Flicker Speed alone changes nothing", fmt("(%.0f/7)", sameInert));
+    check(same == kGoldenStockCount, "2 M2 Stock LUT configurations reproduce their recorded output hash",
+          fmt("(%.0f/2)", same));
+    check(sameInert == kGoldenStockCount, "... and Softening alone (group off) changes nothing", fmt("(%.0f/2)", sameInert));
 }
 
 // ------------------------------------------- S15 exposure in Stock LUT mode
 static void gateStockExposure()
 {
-    printf("S15 Exposure in Stock LUT mode: +1 stop == scene light x2 (halation included)\n");
+    printf("S15 Exposure in Stock LUT mode: +1 stop == scene light x2 (softening included)\n");
     const int idx = stockIndex("kodak-vision3-500t");
     const float* lut = g_tables[idx].data.data();
     const int W = 96, H = 64;
@@ -796,18 +727,16 @@ static void gateStockExposure()
             dbl[i + 3] = 1.0f;
         }
     SpeakParams p = stockParams(idx, SPEAK_CS_LINEAR);
-    p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.profile.halAmount = 1.0f; p.profile.halRadius = 2.0f; p.profile.halThresh = 0.6f;
-    p.enableGrain = 1; p.profile.grainAmount = 1.0f; p.profile.bloomAmount = 0.2f; p.flickerSpeed = 1.0f;
+    p.enableDiffusion = 1; p.soften = 1.0f;
     SpeakParams pe = p; pe.exposure = 1.0f;
     speakFrame(src.data(), W, H, pe, a.data(), lut);
     speakFrame(dbl.data(), W, H, p, b.data(), lut);
     double d = 0.0;
     for (size_t k = 0; k < a.size(); ++k) d = std::max(d, static_cast<double>(std::fabs(a[k] - b[k])));
-    check(d < 1e-6, "linear node: exposure +1 == the scene x2 through the stock (halation, grain, bloom on)",
+    check(d < 1e-6, "linear node: exposure +1 == the scene x2 through the stock (softening on)",
           fmt("(max diff %.2e)", d));
     // Rec.709 node, no spatial modules: per-pixel against the re-encoded x2 input
     SpeakParams q = stockParams(idx, SPEAK_CS_REC709_G24);
-    q.flickerSpeed = 1.0f;
     SpeakParams qe = q; qe.exposure = 1.0f;
     std::vector<float> in, in2;
     for (int k = 0; k <= 64; ++k) {
@@ -883,8 +812,7 @@ int main(int argc, char** argv)
     gateParametricM1();
     if (loaded) {
         gateIdentity();
-        gateHalation();
-        gateDirections();
+            gateDirections();
         gateSanity();
         gateKinds();
         gateGranularity();

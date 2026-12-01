@@ -70,9 +70,8 @@ static SpeakProfile stockProfile()
 
 // A frame with a REAL HIGHLIGHT: a hot, slightly-warm disc on a dim blue-ish
 // field, plus a saturated blue lamp. A smooth gradient (makeFrame) barely
-// exercises a scatter pyramid — nothing has a sharp enough highlight edge to
-// reveal a wrong octave, and no source is saturated enough to reveal a
-// per-channel scatter error. This is the frame the halation cases use.
+// exercises a blur pyramid — nothing has a sharp enough edge to reveal a wrong
+// octave. This is the frame the softening cases use.
 static std::vector<float> makeHotFrame(int W, int H)
 {
     std::vector<float> f(static_cast<size_t>(W) * H * 4);
@@ -149,14 +148,12 @@ static void runHot(id<MTLDevice> device, id<MTLCommandQueue> queue,
 {
     runSrc(device, queue, W, H, p, label, mode, makeHotFrame(W, H));
 }
-static SpeakParams halParams(float amount, float radius)
+static SpeakParams softParams(float soften)
 {
     SpeakParams p = baseParams();
     p.inputColorSpace = SPEAK_CS_LINEAR;   // scene-linear in, so the disc is a real highlight
-    p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1;
-    p.profile.halAmount = amount;
-    p.profile.halRadius = radius;
-    p.profile.halThresh = 0.6f;
+    p.enableDiffusion = 1;
+    p.soften = soften;
     return p;
 }
 
@@ -223,176 +220,41 @@ int main()
     { SpeakParams p = baseParams(); p.scopeHD = 1; p.strength = 0.6f; p.profile = stockProfile();
       run(device, queue, W, H, p, "scope H&D on s0.6", 1); }
 
-    // ------------------------------------------------------------ 7 halation
-    // The scatter pyramid is multi-pass and size-dependent, so it needs its own
-    // coverage: BEFORE these cases existed the suite reported PARITY GREEN on a
-    // completely broken pyramid, because no case ever set halAmount.
-    printf("  -- halation (the scatter pyramid) --\n");
-    // 7a — halation off but optics on: must still be bit-exact (skip path).
-    { SpeakParams p = halParams(0.0f, 1.0f);
-      runHot(device, queue, W, H, p, "halation amount 0 (skip path)", 0); }
-    // 7b — halation standalone on a real highlight.
-    { SpeakParams p = halParams(1.0f, 1.0f);
-      runHot(device, queue, W, H, p, "halation s1.0 r1.0%", 0); }
-    // 7c — a WIDE radius: drives the mixture up into the small top levels, whose
-    // dimensions fall below one threadgroup. That is exactly where a wrong grid
-    // or a wrong level ladder hides.
-    { SpeakParams p = halParams(1.2f, 6.0f);
-      runHot(device, queue, W, H, p, "halation wide r6.0%", 0); }
-    // 7d — a TIGHT radius (the mixture sits on the bottom levels).
-    { SpeakParams p = halParams(1.0f, 0.1f);
-      runHot(device, queue, W, H, p, "halation tight r0.1%", 0); }
-    // 7e — the isolated-scatter view.
-    { SpeakParams p = halParams(1.0f, 2.0f); p.viewMode = SPEAK_VIEW_SCATTER;
-      runHot(device, queue, W, H, p, "halation scatter view", 0); }
-    // 7f — halation through the whole look (dye + split + stock) and baked.
-    { SpeakParams p = halParams(0.9f, 1.5f); p.profile = stockProfile();
-      p.profile.halAmount = 0.9f; p.profile.halRadius = 1.5f; p.profile.halThresh = 0.6f;
+    // ---------------------------------------------------------- 7 softening
+    // The softening pyramid is multi-pass and size-dependent, so it needs its
+    // own coverage: odd dims, a 1-mod-32 size and a realloc sequence.
+    printf("  -- softening (the blur pyramid) --\n");
+    { SpeakParams p = softParams(0.0f);
+      runHot(device, queue, W, H, p, "softening 0 (skip path)", 0); }
+    { SpeakParams p = softParams(1.0f);
+      runHot(device, queue, W, H, p, "softening 1", 0); }
+    { SpeakParams p = softParams(1.0f); p.profile = stockProfile();
       p.enableDye = 1; p.enableSplit = 1;
       p.profile.subSat[0] = p.profile.subSat[1] = p.profile.subSat[2] = 0.6f;
       speakcore::setDyeCoupler(p.profile, 0.8f);
       p.profile.subSatKnee[0] = p.profile.subSatKnee[1] = p.profile.subSatKnee[2] = 2.2f;
       p.profile.splitShadow[2] = -0.09f; p.profile.splitHigh[0] = -0.07f;
-      runHot(device, queue, W, H, p, "halation + full stack", 0); }
-    // 7g — halation + the density parade: the parade must measure the HALATED
-    // result, so this case is what proves the scatter reaches the stats pass.
-    { SpeakParams p = halParams(1.0f, 2.0f); p.scopeDensity = 1;
-      runHot(device, queue, W, H, p, "halation + density scope", 1); }
-    // 7h — ODD dimensions: every level's dims go odd, exercising the (w+1)/2
-    // ladder and the clamped decimation taps.
-    { SpeakParams p = halParams(1.0f, 2.0f);
-      runHot(device, queue, 333, 197, p, "halation odd dims 333x197", 0); }
-    // 7h' — W and H both == 1 (mod 32). The stats dispatch indexes x = gid*2, so
-    // it needs ceil(W/2) sample threads; dispatching floor(W/2) falls exactly one
-    // sample column short at these sizes and nowhere else. Metal always
-    // over-covered, but OpenCL did NOT (1921 and 3841 are both 1 mod 32),
-    // so pin the size here to keep every backend honest.
-    { SpeakParams p = halParams(1.0f, 2.0f); p.scopeDensity = 1; p.scopeHD = 1;
+      runHot(device, queue, W, H, p, "softening + full stack", 0); }
+    // The parade must measure the SOFTENED result, so this case is what proves
+    // the blur reaches the stats pass.
+    { SpeakParams p = softParams(1.0f); p.scopeDensity = 1;
+      runHot(device, queue, W, H, p, "softening + density scope", 1); }
+    { SpeakParams p = softParams(1.0f);
+      runHot(device, queue, 333, 197, p, "softening odd dims 333x197", 0); }
+    // W and H both == 1 (mod 32): the stats dispatch needs ceil(W/2) sample
+    // threads; floor(W/2) falls one sample column short at these sizes.
+    { SpeakParams p = softParams(1.0f); p.scopeDensity = 1; p.scopeHD = 1;
       runHot(device, queue, 353, 225, p, "scopes at 353x225 (W,H = 1 mod 32)", 1); }
-    // 7i — SIZE CHANGES on ONE queue: proxy -> full -> proxy -> bigger. The
-    // scatter buffers are size-dependent (the stats buffer is not), so this is
-    // the realloc path — and a stale buffer here is a silent overrun.
-    { SpeakParams p = halParams(1.0f, 2.0f);
-      runHot(device, queue, 320, 240,  p, "halation size 320x240", 0);
-      runHot(device, queue, 1280, 720, p, "halation size 1280x720", 0);
-      runHot(device, queue, 320, 240,  p, "halation size back to 320x240", 0);
-      runHot(device, queue, 960, 540,  p, "halation size 960x540", 0); }
-
-    // ------------------------------------------------------------- 8 grain
-    // Per-pixel pure (hash + lattice), so no new buffers — but the uint hash,
-    // the variance-normalized lattice and the density round-trip must agree
-    // bit-for-bit-ish across backends, and the matte path reads INPUT ALPHA
-    // (makeFrame's alpha is a ramp, so the matte modulation varies per pixel).
-    printf("  -- grain (density-domain, matte-keyed) --\n");
-    { SpeakParams p = baseParams(); p.enableGrain = 1; p.profile.grainAmount = 0.0f;
-      run(device, queue, W, H, p, "grain amount 0 (skip path)", 0); }
-    { SpeakParams p = baseParams(); p.enableGrain = 1; p.profile.grainAmount = 0.7f;
-      p.frameIndex = 12;
-      run(device, queue, W, H, p, "grain s0.7 fine", 0); }
-    { SpeakParams p = baseParams(); p.enableGrain = 1; p.profile.grainAmount = 0.7f;
-      p.profile.grainSize = 0.45f; p.frameIndex = 12;
-      run(device, queue, W, H, p, "grain coarse 0.45%", 0); }
-    { SpeakParams p = baseParams(); p.enableGrain = 1; p.profile.grainAmount = 0.7f;
-      p.frameIndex = 13;
-      run(device, queue, W, H, p, "grain next frame (boils)", 0); }
-    { SpeakParams p = baseParams(); p.enableGrain = 1; p.profile.grainAmount = 2.0f;
-      p.profile.grainSize = 0.6f; p.profile.grainRough = 1.0f; p.frameIndex = 12;
-      run(device, queue, W, H, p, "grain shape: roughness 1", 0); }
-    { SpeakParams p = baseParams(); p.enableGrain = 1; p.profile.grainAmount = 2.0f;
-      p.profile.grainSize = 0.6f; p.profile.grainSoft = 1.0f; p.frameIndex = 12;
-      run(device, queue, W, H, p, "grain shape: softness 1", 0); }
-    { SpeakParams p = baseParams(); p.enableGrain = 1; p.profile.grainAmount = 3.4f;
-      p.profile.grainSize = 0.69f; p.profile.grainRough = 0.35f; p.profile.grainSoft = 0.6f;
-      p.frameIndex = 21;
-      run(device, queue, W, H, p, "grain shape: Super 8 amount, rough 0.35 + soft 0.6", 0); }
-    { SpeakParams p = baseParams(); p.enableGrain = 1; p.profile.grainAmount = 2.0f;
-      p.profile.grainSize = 0.6f; p.profile.grainColor = 0.0f; p.frameIndex = 12;
-      run(device, queue, W, H, p, "grain colour 0 (mono)", 0); }
-    { SpeakParams p = baseParams(); p.enableGrain = 1; p.profile.grainAmount = 2.0f;
-      p.profile.grainSize = 0.6f; p.profile.grainColor = 1.0f; p.frameIndex = 12;
-      run(device, queue, W, H, p, "grain colour 1 (independent layers)", 0); }
-    { SpeakParams p = baseParams(); p.enableGrain = 1; p.profile.grainAmount = 3.4f;
-      p.profile.grainSize = 0.51f; p.profile.grainRough = 0.73f; p.profile.grainColor = 0.5f;
-      p.frameIndex = 22;
-      run(device, queue, W, H, p, "grain colour 0.5 + Super 8 preset values", 0); }
-    { SpeakParams p = baseParams(); p.enableGrain = 1; p.profile.grainAmount = 0.7f;
-      p.matteSource = SPEAK_MATTE_ALPHA; p.grainMatteFloor = 0.3f; p.frameIndex = 12;
-      run(device, queue, W, H, p, "grain + alpha-ramp matte", 0); }
-    { SpeakParams p = baseParams(); p.enableGrain = 1; p.profile.grainAmount = 0.7f;
-      p.viewMode = SPEAK_VIEW_GRAIN; p.frameIndex = 12;
-      run(device, queue, W, H, p, "grain isolated view", 0); }
-    { SpeakParams p = baseParams(); p.enableGrain = 1; p.profile.grainAmount = 0.5f;
-      p.strength = 0.0f; p.enableTone = 0;
-      run(device, queue, W, H, p, "grain standalone (no spine)", 0); }
-    { SpeakParams p = baseParams(); p.enableGrain = 1; p.profile.grainAmount = 0.7f;
-      p.matteSource = SPEAK_MATTE_KEY; p.matteKeyMissing = 1; p.grainMatteFloor = 0.35f;
-      p.frameIndex = 12;
-      run(device, queue, W, H, p, "grain, key selected but unwired (floor)", 0); }
-    { SpeakParams p = baseParams(); p.enableGrain = 1; p.profile.grainAmount = 0.7f;
-      p.statusStrip = 1; p.frameIndex = 12;
-      speakcore::packStatusText(p, "6\x02grain | matte: key \x01 mean 0.31");
-      run(device, queue, W, H, p, "status strip raster", 0); }
-    { SpeakParams p = baseParams(); p.viewMode = SPEAK_VIEW_SETUP; p.statusStrip = 1;
-      speakcore::packStatusText(p, "matte: key not connected \x03 grain at floor");
-      run(device, queue, W, H, p, "setup guide card + strip", 0); }
-    { SpeakParams p = halParams(0.9f, 1.5f); p.enableGrain = 1;
-      p.profile.grainAmount = 0.6f; p.matteSource = SPEAK_MATTE_ALPHA; p.grainMatteFloor = 0.35f;
-      p.enableDye = 1; p.profile.subSat[0] = p.profile.subSat[1] = p.profile.subSat[2] = 0.5f;
-      speakcore::setDyeCoupler(p.profile, 0.6f);
-      p.scopeDensity = 1;
-      runHot(device, queue, W, H, p, "halation + grain + dye + parade", 1); }
-
-    // Bloom drives its own pyramid on the LOOK's output — the hot frame's
-    // disc + saturated blue lamp are the teeth (a GPU that skipped the bloom
-    // passes renders no halo and no source-borrow, and fails loud).
-    printf("  -- bloom (energy-conserving, veiled) --\n");
-    { SpeakParams p = halParams(0.0f, 1.0f); p.profile.bloomAmount = 0.0f;
-      runHot(device, queue, W, H, p, "bloom amount 0 (skip path)", 0); }
-    { SpeakParams p = halParams(0.0f, 1.0f); p.profile.bloomAmount = 0.6f;
-      p.profile.bloomRadius = 3.0f; p.profile.bloomVeil = 0.0f;
-      runHot(device, queue, W, H, p, "bloom s0.6 r3 no veil", 0); }
-    { SpeakParams p = halParams(0.0f, 1.0f); p.profile.bloomAmount = 0.6f;
-      p.profile.bloomRadius = 8.0f; p.profile.bloomVeil = 0.5f;
-      runHot(device, queue, W, H, p, "bloom wide + veil 0.5", 0); }
-    { SpeakParams p = halParams(0.0f, 1.0f); p.profile.bloomAmount = 0.8f;
-      p.profile.bloomVeil = 0.25f; p.viewMode = SPEAK_VIEW_BLOOM;
-      runHot(device, queue, W, H, p, "bloom isolated (signed delta) view", 0); }
-    { SpeakParams p = halParams(0.9f, 1.5f); p.profile.bloomAmount = 0.5f;
-      p.profile.bloomVeil = 0.2f; p.enableGrain = 1; p.profile.grainAmount = 0.4f;
-      p.frameIndex = 12; p.scopeDensity = 1;
-      runHot(device, queue, W, H, p, "halation + grain + bloom + parade", 1); }
-
-    printf("  -- vignette (cos^4, pre-curve) --\n");
-    { SpeakParams p = baseParams(); p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.profile.vignAmount = 0.0f;
-      run(device, queue, W, H, p, "vignette amount 0 (skip path)", 0); }
-    { SpeakParams p = baseParams(); p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.profile = stockProfile();
-      p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.profile.vignAmount = 0.9f; p.profile.vignField = 35.0f;
-      run(device, queue, W, H, p, "vignette 0.9 field 35 + stock", 0); }
-    { SpeakParams p = halParams(0.9f, 1.5f); p.profile.vignAmount = 1.0f;
-      p.profile.vignField = 40.0f;
-      runHot(device, queue, W, H, p, "vignette + halation (corner scatter dims)", 0); }
-
-    printf("  -- gate weave (deterministic displacement) --\n");
-    { SpeakParams p = baseParams(); p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.profile.weaveAmount = 0.0f;
-      run(device, queue, W, H, p, "weave amount 0 (skip path)", 0); }
-    { SpeakParams p = baseParams(); p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.profile = stockProfile();
-      p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.profile.weaveAmount = 0.4f; p.frameIndex = 137;
-      run(device, queue, W, H, p, "weave 0.4% frame 137", 0); }
-    { SpeakParams p = baseParams(); p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.profile = stockProfile();
-      p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.profile.weaveAmount = 0.4f; p.frameIndex = 138;
-      run(device, queue, W, H, p, "weave next frame (wanders)", 0); }
-    { SpeakParams p = baseParams(); p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.profile = stockProfile();
-      p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.profile.weaveAmount = 0.4f; p.frameIndex = 137;
-      p.scopeHD = 1; p.scopeDensity = 1;
-      run(device, queue, W, H, p, "weave + scopes (chrome pinned)", 1); }
-
-    // The everything case: all Phase-4 optics live at once, odd dims.
-    { SpeakParams p = halParams(0.8f, 1.5f); p.enableGrain = 1;
-      p.profile.grainAmount = 0.5f; p.profile.bloomAmount = 0.4f;
-      p.profile.bloomVeil = 0.15f; p.profile.vignAmount = 0.7f;
-      p.profile.weaveAmount = 0.3f; p.frameIndex = 41;
-      runSrc(device, queue, 353, 225, p, "everything at once, 353x225", 0,
-             makeHotFrame(353, 225)); }
+    // SIZE CHANGES on ONE queue: the softening buffers are size-dependent, so
+    // this is the realloc path — a stale buffer here is a silent overrun.
+    { SpeakParams p = softParams(1.0f);
+      runHot(device, queue, 320, 240,  p, "softening size 320x240", 0);
+      runHot(device, queue, 1280, 720, p, "softening size 1280x720", 0);
+      runHot(device, queue, 320, 240,  p, "softening size back to 320x240", 0);
+      runHot(device, queue, 960, 540,  p, "softening size 960x540", 0); }
+    { SpeakParams p = softParams(0.7f); p.statusStrip = 1;
+      speakcore::packStatusText(p, "film tone \x02 softening");
+      run(device, queue, W, H, p, "softening + status strip", 0); }
 
     // ------------------------------------------------- Stock LUT mode (M2)
     // The tables ride a separate buffer, uploaded once per stock per queue;
@@ -431,15 +293,12 @@ int main()
           run(device, queue, W, H, p, "stock E100 ACEScct-in s0.6", 0); }
         { SpeakParams p = baseParams(); p.enableTone = 0; use(3, p); p.stockPush = 0.5f; p.profile.printerMaster = -2.0f;
           run(device, queue, W, H, p, "stock Tri-X push 0.5 master -2", 0); }
-        { SpeakParams p = halParams(1.0f, 2.0f); p.enableTone = 0; use(0, p);
-          runHot(device, queue, W, H, p, "stock 500T + halation (no Film Tone)", 0); }
-        { SpeakParams p = halParams(1.0f, 2.0f); p.enableTone = 0; use(0, p); p.viewMode = SPEAK_VIEW_SCATTER;
-          runHot(device, queue, W, H, p, "stock 500T halation scatter view", 0); }
-        { SpeakParams p = halParams(0.8f, 1.5f); p.enableTone = 0; use(1, p); p.enableDye = 1; p.enableSplit = 1;
+        { SpeakParams p = softParams(1.0f); p.enableTone = 0; use(0, p);
+          runHot(device, queue, W, H, p, "stock 500T + softening (no Film Tone)", 0); }
+        { SpeakParams p = softParams(0.8f); p.enableTone = 0; use(1, p); p.enableDye = 1; p.enableSplit = 1;
           p.profile.subSat[0] = p.profile.subSat[1] = p.profile.subSat[2] = 0.4f;
-          p.profile.splitShadow[2] = -0.05f; p.enableGrain = 1; p.profile.grainAmount = 0.6f;
-          p.profile.bloomAmount = 0.3f; p.frameIndex = 9;
-          runHot(device, queue, W, H, p, "stock Portra + halation + dye + split + grain + bloom", 0); }
+          p.profile.splitShadow[2] = -0.05f;
+          runHot(device, queue, W, H, p, "stock Portra + softening + dye + split", 0); }
         { SpeakParams p = baseParams(); p.enableTone = 0; use(0, p); p.scopeHD = 1; p.scopeDensity = 1;
           run(device, queue, W, H, p, "stock 500T + scopes", 1); }
         { SpeakParams p = baseParams(); p.enableTone = 0; p.outputMode = SPEAK_OUT_BAKE_REC709; use(1, p);
@@ -456,16 +315,11 @@ int main()
         { SpeakParams p = baseParams(); p.enableTone = 0; p.inputColorSpace = SPEAK_CS_REC709_G24; use(1, p);
           p.sceneWhite = 4.0f; p.exposure = -0.5f; p.scopeHD = 1; p.scopeDensity = 1;
           run(device, queue, W, H, p, "stock Portra + rebuild 4 + exposure + scopes", 1); }
-        { SpeakParams p = halParams(1.0f, 2.0f); p.enableTone = 0; use(0, p);
-          p.exposure = 1.0f; p.flickerAmount = 0.3f; p.flickerSpeed = 1.0f; p.frameIndex = 77;
-          p.soften = 1.0f; p.chromaAb = 1.0f; p.enableGrain = 1; p.profile.grainAmount = 0.8f;
-          p.profile.bloomAmount = 0.3f; p.profile.weaveAmount = 0.2f;
-          runHot(device, queue, W, H, p, "stock 500T + every M3 module + optics", 0); }
-        { SpeakParams p = halParams(0.8f, 1.5f); p.enableTone = 0; use(1, p);
-          p.sceneWhite = 2.5f; p.soften = 0.7f; p.chromaAb = 0.6f; p.enableGrain = 1;
-          p.profile.grainAmount = 1.0f; p.profile.bloomAmount = 0.2f; p.scopeDensity = 1; p.scopeHD = 1;
-          p.frameIndex = 5;
-          runSrc(device, queue, 353, 225, p, "stock Portra + rebuild + soften + CA + scopes, 353x225", 1,
+        { SpeakParams p = softParams(1.0f); p.enableTone = 0; use(0, p); p.exposure = 1.0f;
+          runHot(device, queue, W, H, p, "stock 500T + exposure + softening", 0); }
+        { SpeakParams p = softParams(0.7f); p.enableTone = 0; use(1, p);
+          p.sceneWhite = 2.5f; p.scopeDensity = 1; p.scopeHD = 1;
+          runSrc(device, queue, 353, 225, p, "stock Portra + rebuild + soften + scopes, 353x225", 1,
                  makeHotFrame(353, 225)); }
         // M4: camera log inputs through the stock tables (gamut to DWG and back)
         printf("  -- M4: camera log inputs, Stock LUT mode --\n");
@@ -504,85 +358,40 @@ int main()
         }
     }
 
-    // M4 group enables: halation and optics groups off, diffusion and temporal on
-    // (and the reverse) with every module's amount live.
-    {
-        SpeakParams p = halParams(1.0f, 2.0f); p.enableGrain = 1; p.profile.grainAmount = 0.5f;
-        p.profile.bloomAmount = 0.4f; p.soften = 0.8f; p.profile.vignAmount = 0.7f; p.chromaAb = 0.9f;
-        p.profile.weaveAmount = 0.3f; p.flickerAmount = 0.2f; p.frameIndex = 23;
-        SpeakParams q = p;
-        p.enableHalation = 0; p.enableOptics = 0; p.enableDiffusion = 1; p.enableTemporal = 1;
-        runHot(device, queue, W, H, p, "groups: diffusion + temporal only", 0);
-        q.enableHalation = 1; q.enableOptics = 1; q.enableDiffusion = 0; q.enableTemporal = 0;
-        runHot(device, queue, W, H, q, "groups: halation + optics only", 0);
-    }
-
     // ------------------------------------------------------------ M3 (Parametric)
-    printf("  -- M3: exposure, highlight rebuild, flicker, softening, chromatic aberration --\n");
+    printf("  -- M3: exposure, highlight rebuild, softening --\n");
     { SpeakParams p = baseParams(); p.inputColorSpace = SPEAK_CS_REC709_G24; p.exposure = 1.3f;
       run(device, queue, W, H, p, "exposure +1.3 (tone)", 0); }
     { SpeakParams p = baseParams(); p.enableTone = 0; p.exposure = -2.0f;
       run(device, queue, W, H, p, "exposure -2 standalone", 0); }
-    { SpeakParams p = halParams(1.0f, 2.0f); p.exposure = 0.8f;
-      runHot(device, queue, W, H, p, "exposure + halation (excess sees it)", 0); }
+    { SpeakParams p = softParams(1.0f); p.exposure = 0.8f;
+      runHot(device, queue, W, H, p, "exposure + softening", 0); }
     { SpeakParams p = baseParams(); p.inputColorSpace = SPEAK_CS_REC709_G24; p.sceneWhite = 2.5f;
       run(device, queue, W, H, p, "highlight rebuild 2.5 (tone)", 0); }
     { SpeakParams p = baseParams(); p.enableTone = 0; p.inputColorSpace = SPEAK_CS_REC709_G24; p.sceneWhite = 4.0f;
       p.strength = 0.6f;
       run(device, queue, W, H, p, "highlight rebuild 4 standalone s0.6", 0); }
-    { SpeakParams p = baseParams(); p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.flickerAmount = 0.3f; p.flickerSpeed = 1.0f;
-      p.frameIndex = 123;
-      run(device, queue, W, H, p, "flicker 0.3 frame 123", 0); }
-    { SpeakParams p = baseParams(); p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.flickerAmount = 0.5f; p.flickerSpeed = 3.0f;
-      p.frameIndex = 98765; p.scopeHD = 1; p.scopeDensity = 1;
-      run(device, queue, W, H, p, "flicker 0.5 speed 3 frame 98765 + scopes", 1); }
-    { SpeakParams p = baseParams(); p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.soften = 0.0f;
-      run(device, queue, W, H, p, "softening 0 (skip path)", 0); }
-    { SpeakParams p = halParams(0.0f, 1.0f); p.soften = 1.0f;
-      runHot(device, queue, W, H, p, "softening 1", 0); }
-    { SpeakParams p = halParams(0.0f, 1.0f); p.soften = 0.5f; p.enableGrain = 1; p.profile.grainAmount = 1.0f;
-      p.frameIndex = 12;
-      runHot(device, queue, W, H, p, "softening 0.5 + grain", 0); }
-    { SpeakParams p = halParams(0.9f, 1.5f); p.soften = 1.0f; p.enableGrain = 1; p.profile.grainAmount = 0.6f;
-      p.profile.bloomAmount = 0.4f; p.profile.bloomVeil = 0.2f; p.frameIndex = 12; p.scopeDensity = 1;
-      runHot(device, queue, W, H, p, "softening + halation + grain + bloom + parade", 1); }
-    { SpeakParams p = halParams(0.0f, 1.0f); p.soften = 1.0f; p.enableGrain = 1; p.profile.grainAmount = 0.7f;
-      p.viewMode = SPEAK_VIEW_GRAIN; p.frameIndex = 12;
-      runHot(device, queue, W, H, p, "softening + grain isolated view", 0); }
-    { SpeakParams p = halParams(0.0f, 1.0f); p.soften = 1.0f; p.profile.bloomAmount = 0.6f;
-      p.viewMode = SPEAK_VIEW_BLOOM;
-      runHot(device, queue, W, H, p, "softening + bloom isolated view", 0); }
-    { SpeakParams p = halParams(0.0f, 1.0f); p.soften = 1.0f;
+    { SpeakParams p = softParams(1.0f); p.enableDiffusion = 0;
+      runHot(device, queue, W, H, p, "softening amount set, group off", 0); }
+    { SpeakParams p = softParams(1.0f);
       runHot(device, queue, 1280, 720, p, "softening 1 at 1280x720", 0); }
-    { SpeakParams p = baseParams(); p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.profile = stockProfile(); p.chromaAb = 1.0f;
-      run(device, queue, W, H, p, "chromatic aberration 1", 0); }
-    { SpeakParams p = baseParams(); p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.chromaAb = 1.0f;
-      runHot(device, queue, 333, 197, p, "chromatic aberration odd dims 333x197", 0); }
-    { SpeakParams p = baseParams(); p.enableOptics = p.enableHalation = p.enableDiffusion = p.enableTemporal = 1; p.profile = stockProfile(); p.chromaAb = 0.7f;
-      p.profile.weaveAmount = 0.4f; p.frameIndex = 137; p.scopeHD = 1; p.scopeDensity = 1; p.statusStrip = 1;
-      speakcore::packStatusText(p, "ca + weave");
-      run(device, queue, W, H, p, "CA + weave + scopes + strip (chrome pinned)", 1); }
-    { SpeakParams p = halParams(0.8f, 1.5f); p.enableGrain = 1;
-      p.profile.grainAmount = 0.5f; p.profile.bloomAmount = 0.4f;
-      p.profile.bloomVeil = 0.15f; p.profile.vignAmount = 0.7f;
-      p.profile.weaveAmount = 0.3f; p.frameIndex = 41;
-      p.exposure = 0.5f; p.sceneWhite = 1.5f; p.flickerAmount = 0.2f; p.flickerSpeed = 0.5f;
-      p.soften = 0.8f; p.chromaAb = 0.9f;
-      runSrc(device, queue, 353, 225, p, "everything at once + M3, 353x225", 0,
+    { SpeakParams p = softParams(0.8f); p.exposure = 0.5f; p.sceneWhite = 1.5f;
+      p.profile = stockProfile(); p.enableDye = 1; p.enableSplit = 1;
+      p.profile.subSat[0] = p.profile.subSat[1] = p.profile.subSat[2] = 0.5f;
+      p.profile.splitShadow[2] = -0.06f; p.scopeHD = 1; p.scopeDensity = 1;
+      runSrc(device, queue, 353, 225, p, "everything at once, 353x225", 1,
              makeHotFrame(353, 225)); }
 
     // One non-finite input pixel must stay one pixel through the softening
-    // pyramid (its source is bloomFinite-guarded like bloom's): mode 3 counts
-    // the non-finite values on each backend and requires the same <= 4.
-    printf("  -- non-finite input containment (softening + bloom) --\n");
+    // pyramid (its source is bloomFinite-guarded): mode 3 counts the
+    // non-finite values on each backend and requires the same <= 4.
+    printf("  -- non-finite input containment (softening) --\n");
     for (int kind = 0; kind < 2; ++kind) {
         std::vector<float> f = makeHotFrame(W, H);
         f[(static_cast<size_t>(H / 2) * W + W / 3) * 4 + 1] =
             kind == 0 ? std::numeric_limits<float>::quiet_NaN() : std::numeric_limits<float>::infinity();
-        SpeakParams p = halParams(0.0f, 1.0f); p.enableDiffusion = 1; p.soften = 1.0f;
+        SpeakParams p = softParams(1.0f);
         runSrc(device, queue, W, H, p, kind == 0 ? "softening 1, one NaN pixel" : "softening 1, one Inf pixel", 3, f);
-        p.profile.bloomAmount = 0.4f; p.enableGrain = 1; p.profile.grainAmount = 0.5f; p.frameIndex = 3;
-        runSrc(device, queue, W, H, p, kind == 0 ? "softening + bloom + grain, NaN" : "softening + bloom + grain, Inf", 3, f);
     }
 
     printf("\n%s (%d failures)\n", g_fail ? "PARITY FAILED" : "PARITY GREEN", g_fail);

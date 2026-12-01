@@ -33,31 +33,19 @@ typedef struct SpeakProfile
     float prnToe[3];    float prnShoulder[3]; float prnSpeed[3];
     float dyeCouple[9]; float subSat[3];    float subSatKnee[3];
     float splitShadow[3]; float splitHigh[3]; float splitPivot; float splitBalance;
-    float halAmount;    float halRadius;   float halThresh;
-    float grainAmount;  float grainSize;   float grainRough; float grainSoft;
-    float grainColor;
-    float bloomAmount;  float bloomRadius; float bloomVeil;
-    float vignAmount;   float vignField;
-    float weaveAmount;  float weaveSpeed;
     float systemGamma;  int residualLUT;    int profileVersion; int _pad0;
 } SpeakProfile;
 
 typedef struct SpeakParams
 {
-    int inputColorSpace; int outputMode; int grainRef; float strength;
-    int frameIndex; int viewMode;
-    int enableTone; int enableDye; int enableSplit; int enableOptics;
+    int inputColorSpace; int outputMode; float strength; int viewMode;
+    int enableTone; int enableDye; int enableSplit;
     int scopeHD; int scopeDensity; int scopeVector;
-    int enableGrain; int matteSource; float grainMatteFloor;
-    int matteKeyMissing;
     int statusStrip; int statusText[28];
     SpeakProfile profile;
-    int maskExternal;
     int stockMode; int stockLutSize; int stockPrintSize; float stockPush;
     float stockNegBias; float stockPrintLo; float stockPrintInv;
-    float exposure; float sceneWhite; float flickerAmount; float flickerSpeed;
-    float soften; float chromaAb;
-    int enableHalation; int enableDiffusion; int enableTemporal;
+    float exposure; float sceneWhite; float soften; int enableDiffusion;
 } SpeakParams;
 
 #define kLog10_2 0.301029996f
@@ -262,50 +250,12 @@ inline float encodeFromLinear(int cs, float L)
     return L;
 }
 
-/* Integer hash noise in [-1,1] (grain, and the weave/flicker value noise).
-   Defined here, ahead of its first user (the exposure stage's flicker). */
-inline float grainHash(uint ix, uint iy, uint f, uint ch)
-{
-    uint h = ix * 374761393u + iy * 668265263u + f * 2246822519u + ch * 3266489917u;
-    h = (h ^ (h >> 13)) * 1274126177u;
-    h ^= h >> 16;
-    return ((float)(h & 0xFFFFFFu) / 16777215.0f) * 2.0f - 1.0f;
-}
-/* 1-D value noise on the frame-index axis (speak_core.h weaveSmooth1D). */
-inline float weaveSmooth1D(float t, uint salt)
-{
-    float tf = floor(t);
-    int i0 = (int)tf;
-    float fr = t - tf;
-    float s = fr * fr * (3.0f - 2.0f * fr);
-    float n0 = grainHash((uint)i0,       0x5EA7u, 0u, salt);
-    float n1 = grainHash((uint)(i0 + 1), 0x5EA7u, 0u, salt);
-    return n0 + (n1 - n0) * s;
-}
-
-/* ---- EXPOSURE STAGE (M3) — Highlight Rebuild, Exposure, Flicker; see speak_core.h ---- */
+/* ---- EXPOSURE STAGE (M3) — Highlight Rebuild, Exposure; see speak_core.h ---- */
 #define kRebuildKnee 0.18f
-#define kFlickerOctaves 3
-inline bool flickerActive(const SpeakParams* pr)
-{
-    return (pr->enableTemporal != 0) && (pr->flickerAmount > 0.0f);
-}
-inline float flickerStops(const SpeakParams* pr)
-{
-    if (!flickerActive(pr)) return 0.0f;
-    float t = (float)pr->frameIndex * pr->flickerSpeed;
-    float s = 0.0f, norm = 0.0f;
-    for (int o = 0; o < kFlickerOctaves; ++o) {
-        float period = (float)(1 << (o + 1));
-        s += period * weaveSmooth1D(t / period, (uint)(64 + o));
-        norm += period;
-    }
-    return pr->flickerAmount * s / norm;
-}
 inline bool exposureActive(const SpeakParams* pr)
 {
     return (pr->strength > 0.0f)
-        && ((pr->exposure != 0.0f) || (pr->sceneWhite > 0.0f) || flickerActive(pr));
+        && ((pr->exposure != 0.0f) || (pr->sceneWhite > 0.0f));
 }
 inline float rebuildGain(float d, float P)
 {
@@ -332,7 +282,7 @@ inline float rebuildLevel(int cs, float r, float g, float b)
     Y = Y < 0.0f ? 0.0f : Y;
     return sqrt(mn * Y);
 }
-inline void sceneLinear(int cs, float r, float g, float b, float vgain, const SpeakParams* pr,
+inline void sceneLinear(int cs, float r, float g, float b, const SpeakParams* pr,
                         float* lr, float* lg, float* lb)
 {
     float xr = decodeToLinear(cs, r);
@@ -345,12 +295,12 @@ inline void sceneLinear(int cs, float r, float g, float b, float vgain, const Sp
             float k = rebuildGain(d, exp2(pr->sceneWhite * s));
             xr *= k; xg *= k; xb *= k;
         }
-        float e = exp2((pr->exposure + flickerStops(pr)) * s);
+        float e = exp2(pr->exposure * s);
         xr *= e; xg *= e; xb *= e;
     }
-    *lr = vgain * xr;
-    *lg = vgain * xg;
-    *lb = vgain * xb;
+    *lr = xr;
+    *lg = xg;
+    *lb = xb;
 }
 
 __constant float kDWG_to_XYZ[9] = {
@@ -546,7 +496,7 @@ inline int expBinOf(float stops)
 inline float pixelStops(const SpeakParams* pr, float r, float g, float b)
 {
     float lr, lg, lb;
-    sceneLinear(pr->inputColorSpace, r, g, b, 1.0f, pr, &lr, &lg, &lb);
+    sceneLinear(pr->inputColorSpace, r, g, b, pr, &lr, &lg, &lb);
     float m = (lr + lg + lb) * (1.0f / 3.0f);
     return log2((m < kLinTiny ? kLinTiny : m) / k18Gray);
 }
@@ -609,36 +559,14 @@ inline bool splitActive(const SpeakProfile* p)
 }
 
 // ---------------------------------------------------------------------------
-// HALATION (Phase 4) — the scatter pyramid. Port of speak_core.h's halation
-// block; see there for the physics and for why the injection is a re-exposure
-// ahead of the negative rather than an end-chain overlay. Atomics-free by
-// construction (box decimation is order-independent), which also keeps it clear
-// of Apple's OpenCL global-int32-atomics miscompile.
+// SCATTER PYRAMID — the Softening blur's machinery. Port of speak_core.h's
+// pyramid block. Atomics-free by construction (box decimation is
+// order-independent), which also keeps it clear of Apple's OpenCL
+// global-int32-atomics miscompile.
 // ---------------------------------------------------------------------------
 #define SPEAK_HAL_MAXLEV     14
 #define SPEAK_HAL_MINDIM     8
 #define SPEAK_HAL_SIGMA_MIN  0.05f
-
-__constant float kHalWeight[3] = { 1.0f, 0.30f, 0.10f };
-
-inline float halExcess(float lin, float thresh)
-{
-    float l = lin < 0.0f ? 0.0f : lin;
-    return l > thresh ? (l - thresh) : 0.0f;
-}
-inline float halAmountOf(const SpeakParams* pr)
-{
-    return (pr->enableHalation != 0) ? pr->profile.halAmount : 0.0f;
-}
-inline float halSigmaPx(int H, const SpeakParams* pr)
-{
-    float s = pr->profile.halRadius * 0.01f * (float)H;
-    return s < SPEAK_HAL_SIGMA_MIN ? SPEAK_HAL_SIGMA_MIN : s;
-}
-inline bool halActive(const SpeakParams* pr)
-{
-    return ((pr->enableTone != 0) || (pr->stockMode != 0)) && (pr->strength > 0.0f) && (halAmountOf(pr) > 0.0f);
-}
 
 // ---- pyramid geometry (identical arithmetic in all four backends) ----
 inline int halLevelCount(int W, int H)
@@ -778,191 +706,39 @@ inline void halAccumPixel(__global float* arena, int L, int nLev, float sigmaTar
 }
 
 inline void lookLinear(float r, float g, float b,
-                       float scatR, float scatG, float scatB,
-                       float vgain,
                        const SpeakParams* pr, __global const float* stockLut,
                        float* oR, float* oG, float* oB)
 {
     int cs = pr->inputColorSpace;
-    /* M3: the exposure stage sits between decode and the vignette. */
     float lr, lg, lb;
-    sceneLinear(cs, r, g, b, vgain, pr, &lr, &lg, &lb);
+    sceneLinear(cs, r, g, b, pr, &lr, &lg, &lb);
     float mr = lr, mg = lg, mb = lb;
     if (stockActive(pr)) {
-        /* Stock LUT mode replaces the spine; re-exposure enters the negative. */
+        /* Stock LUT mode replaces the spine (see speak_core.h). */
         float s = clampf(pr->strength, 0.0f, 1.0f);
-        float a = halAmountOf(pr);
-        float er = lr, eg = lg, eb = lb;
-        if (a > 0.0f) {
-            er = lr + a * kHalWeight[0] * scatR;
-            eg = lg + a * kHalWeight[1] * scatG;
-            eb = lb + a * kHalWeight[2] * scatB;
-        }
         float tr, tg, tb;
-        stockLook(stockLut, pr, er, eg, eb, &tr, &tg, &tb);
+        stockLook(stockLut, pr, lr, lg, lb, &tr, &tg, &tb);
         mr = lerpf(lr, tr, s);
         mg = lerpf(lg, tg, s);
         mb = lerpf(lb, tb, s);
     } else if ((pr->enableTone != 0) && (pr->strength > 0.0f)) {
         float s = clampf(pr->strength, 0.0f, 1.0f);
-        float a = halAmountOf(pr);
-        // RE-EXPOSURE: the scattered light adds to the scene light ENTERING the
-        // negative, so it goes in the CURVE'S ARGUMENT. The dry side of the mix
-        // stays lr, not the re-exposed value — otherwise strength 0 would leave
-        // the raw scatter added to linear with no curve downstream, which is
-        // precisely the end-chain overlay the arm rejected (and would break the
-        // identity gate G3).
-        float er = lr, eg = lg, eb = lb;
-        if (a > 0.0f) {
-            er = lr + a * kHalWeight[0] * scatR;
-            eg = lg + a * kHalWeight[1] * scatG;
-            eb = lb + a * kHalWeight[2] * scatB;
-        }
-        mr = lerpf(lr, toneChannel(er, 0, &pr->profile), s);
-        mg = lerpf(lg, toneChannel(eg, 1, &pr->profile), s);
-        mb = lerpf(lb, toneChannel(eb, 2, &pr->profile), s);
+        mr = lerpf(lr, toneChannel(lr, 0, &pr->profile), s);
+        mg = lerpf(lg, toneChannel(lg, 1, &pr->profile), s);
+        mb = lerpf(lb, toneChannel(lb, 2, &pr->profile), s);
     }
     if ((pr->enableDye != 0) && dyeActive(&pr->profile)) subtractiveColor(mr, mg, mb, &pr->profile, &mr, &mg, &mb);
     if ((pr->enableSplit != 0) && splitActive(&pr->profile)) splitTone(mr, mg, mb, &pr->profile, &mr, &mg, &mb);
     *oR = mr; *oG = mg; *oB = mb;
 }
 
-// ---- Grain (Phase 4) — see speak_core.h for the physics and the gates ----
-#define kGrainScale 0.0513f
-#define kGrainDCap  4.0f
-
-/* (grainHash is defined with the exposure stage, its first user.) */
-/* Variance-normalized bilinear value noise (constant variance everywhere —
-   plain bilinear has a 4:1 variance ripple that reads as a lattice grid). */
-inline float grainLattice(float x, float y, float size, uint f, uint ch)
-{
-    float gx = x / size, gy = y / size;
-    int ix = (int)floor(gx), iy = (int)floor(gy);
-    float tx = gx - (float)ix, ty = gy - (float)iy;
-    float w00 = (1.0f - tx) * (1.0f - ty), w10 = tx * (1.0f - ty);
-    float w01 = (1.0f - tx) * ty,          w11 = tx * ty;
-    float n = w00 * grainHash((uint)ix,       (uint)iy,       f, ch)
-            + w10 * grainHash((uint)(ix + 1), (uint)iy,       f, ch)
-            + w01 * grainHash((uint)ix,       (uint)(iy + 1), f, ch)
-            + w11 * grainHash((uint)(ix + 1), (uint)(iy + 1), f, ch);
-    float ww = w00 * w00 + w10 * w10 + w01 * w01 + w11 * w11;
-    return n / sqrt(ww);
-}
-/* Octave-difference bandpass: kills DC/low-freq blotch; "grain has a size". */
-inline float grainBand(float x, float y, float sizePx, uint f, uint ch)
-{
-    return (grainLattice(x, y, sizePx, f, ch) -
-            grainLattice(x, y, sizePx * 2.0f, f, ch + 8u)) * 0.70710678f;
-}
-/* Grain shape (M1): equal-power mix of the band with per-pixel noise
-   (Roughness, spectrum up) and the band one octave lower (Softness,
-   spectrum down). 0/0 returns grainBand bit for bit. */
-inline float grainField(float x, float y, float sizePx, uint f, uint ch,
-                        float rough, float soft)
-{
-    float nb = grainBand(x, y, sizePx, f, ch);
-    if (rough <= 0.0f && soft <= 0.0f) return nb;
-    float wr = 0.5f * rough, ws = 0.5f * soft;
-    float nr = grainHash((uint)x, (uint)y, f, ch + 16u);
-    float ns = (grainLattice(x, y, sizePx * 2.0f, f, ch + 24u) -
-                grainLattice(x, y, sizePx * 4.0f, f, ch + 32u)) * 0.70710678f;
-    return sqrt(1.0f - wr - ws) * nb + sqrt(wr) * nr + sqrt(ws) * ns;
-}
-inline float grainSizePx(int H, const SpeakParams* pr)
-{
-    float s = pr->profile.grainSize * 0.01f * (float)H;
-    return s < 1.0f ? 1.0f : s;
-}
-inline bool grainActive(const SpeakParams* pr)
-{
-    return (pr->enableGrain != 0) && (pr->profile.grainAmount > 0.0f);
-}
-/* Density-domain grain on the look's working-linear output. `conf` = the
-   pixel's INPUT ALPHA (only read when a matte source is active; clamped
-   here; a selected-but-unwired key forces it to 0 - the Floor). */
-inline void applyGrain(float* r, float* g, float* b, float conf,
-                       int x, int y, int H, const SpeakParams* pr)
-{
-    if (!grainActive(pr)) return;
-    float sz = grainSizePx(H, pr);
-    float confK = (pr->matteKeyMissing != 0) ? 0.0f : conf;
-    float m = (pr->matteSource != 0)
-            ? lerpf(clampf(pr->grainMatteFloor, 0.0f, 1.0f), 1.0f, clampf(confK, 0.0f, 1.0f))
-            : 1.0f;
-    float a = pr->profile.grainAmount * m * kGrainScale;
-    if (a <= 0.0f) return;
-    uint fr = (uint)pr->frameIndex;
-    float fx = (float)x, fy = (float)y;
-    /* Colour (M1): shared field (salt 48) mixed equal-power into each layer;
-       c = 1 skips the mix (per-channel grain bit for bit). */
-    float col = pr->profile.grainColor;
-    float nm = (col < 1.0f)
-             ? grainField(fx, fy, sz, fr, 48u, pr->profile.grainRough, pr->profile.grainSoft)
-             : 0.0f;
-    for (int c = 0; c < 3; ++c) {
-        float* ch = (c == 0) ? r : ((c == 1) ? g : b);
-        float D = density10(*ch);
-        float Dc = D < 0.0f ? 0.0f : (D > kGrainDCap ? kGrainDCap : D);
-        float sigmaD = a * sqrt(Dc);
-        float n = grainField(fx, fy, sz, fr, (uint)c,
-                             pr->profile.grainRough, pr->profile.grainSoft);
-        if (col < 1.0f) n = sqrt(1.0f - col) * nm + sqrt(col) * n;
-        *ch = pow10f(-(D + sigmaD * n));
-    }
-}
-
-/* ---- VIGNETTE (Phase 4) — cos^4, pre-curve; see speak_core.h ---- */
-inline bool vignActive(const SpeakParams* pr)
-{
-    return (pr->enableOptics != 0) && (pr->strength > 0.0f)
-        && (pr->profile.vignAmount > 0.0f);
-}
-inline float vignGain(int x, int y, int W, int H, const SpeakParams* pr)
-{
-    if (!vignActive(pr)) return 1.0f;
-    float a = clampf(pr->profile.vignAmount, 0.0f, 1.0f)
-            * clampf(pr->strength, 0.0f, 1.0f);
-    float cx = 0.5f * (float)(W - 1);
-    float cy = 0.5f * (float)(H - 1);
-    float dx = (float)x - cx, dy = (float)y - cy;
-    float rhd2 = cx * cx + cy * cy;
-    float r2 = (dx * dx + dy * dy) / (rhd2 > 0.0f ? rhd2 : 1.0f);
-    float tanm = tan(pr->profile.vignField * 0.017453293f);
-    float c2 = 1.0f / (1.0f + r2 * tanm * tanm);
-    return lerpf(1.0f, c2 * c2, a);
-}
-
-/* ---- BLOOM (Phase 4) — energy-conserving glare; see speak_core.h ---- */
-inline float bloomAmountOf(const SpeakParams* pr)
-{
-    return (pr->enableDiffusion != 0) ? clampf(pr->profile.bloomAmount, 0.0f, 1.0f) : 0.0f;
-}
-inline bool bloomActive(const SpeakParams* pr)
-{
-    return (pr->strength > 0.0f) && (bloomAmountOf(pr) > 0.0f);
-}
-inline float bloomSigmaPx(int H, const SpeakParams* pr)
-{
-    float s = pr->profile.bloomRadius * 0.01f * (float)H;
-    return s < SPEAK_HAL_SIGMA_MIN ? SPEAK_HAL_SIGMA_MIN : s;
-}
 inline float bloomFinite(float v)
 {
     /* see speak_core.h: contain EXR holes / upstream divides to one pixel */
     return (v == v && v <= 3.402823e38f && v >= -3.402823e38f) ? v : 0.0f;
 }
-inline void bloomApplyPixel(float* r, float* g, float* b,
-                            float sR, float sG, float sB,
-                            const SpeakParams* pr)
-{
-    if (!bloomActive(pr)) return;
-    float a = bloomAmountOf(pr) * clampf(pr->strength, 0.0f, 1.0f);
-    *r = lerpf(*r, sR, a);
-    *g = lerpf(*g, sG, a);
-    *b = lerpf(*b, sB, a);
-}
 
-/* ---- SOFTENING (M3) — a small mean-preserving blur of the PRE-GRAIN look; see speak_core.h ---- */
+// ---- SOFTENING (M3) — a small mean-preserving blur of the look; see speak_core.h ----
 #define kSoftRadiusPct 0.0773f
 #define kSoftSkirtFall 3.0f
 #define kSoftMix       0.6f
@@ -988,63 +764,6 @@ inline void softApplyPixel(float* r, float* g, float* b,
     *r = lerpf(*r, sR, a);
     *g = lerpf(*g, sG, a);
     *b = lerpf(*b, sB, a);
-}
-
-/* ---- GATE WEAVE sampling (Phase 4) — Catmull-Rom, see speak_core.h.
-   (The frame's displacement is computed HOST-side by the same speak_core
-   closed form and passed in — it is frame-uniform.) */
-inline void weaveCRw(float t, float* w)
-{
-    float t2 = t * t, t3 = t2 * t;
-    w[0] = -0.5f * t3 + t2 - 0.5f * t;
-    w[1] =  1.5f * t3 - 2.5f * t2 + 1.0f;
-    w[2] = -1.5f * t3 + 2.0f * t2 + 0.5f * t;
-    w[3] =  0.5f * t3 - 0.5f * t2;
-}
-inline void weaveSamplePixel(__global const float* img, int W, int H,
-                             float sx, float sy, float* out4)
-{
-    float fx = floor(sx), fy = floor(sy);
-    int x0 = (int)fx, y0 = (int)fy;
-    float wx[4], wy[4];
-    weaveCRw(sx - fx, wx);
-    weaveCRw(sy - fy, wy);
-    for (int c = 0; c < 4; ++c) out4[c] = 0.0f;
-    for (int j = 0; j < 4; ++j) {
-        int yy = y0 - 1 + j;
-        int yc = yy < 0 ? 0 : (yy >= H ? H - 1 : yy);
-        for (int i = 0; i < 4; ++i) {
-            int xx = x0 - 1 + i;
-            int xc = xx < 0 ? 0 : (xx >= W ? W - 1 : xx);
-            float w = wx[i] * wy[j];
-            size_t o = ((size_t)yc * W + xc) * 4;
-            out4[0] += w * img[o + 0];
-            out4[1] += w * img[o + 1];
-            out4[2] += w * img[o + 2];
-            out4[3] += w * img[o + 3];
-        }
-    }
-    /* alpha is the matte: clamp CR's invented out-of-[0,1] values (RGB keeps
-       the overshoot). See speak_core.h. */
-    out4[3] = out4[3] < 0.0f ? 0.0f : (out4[3] > 1.0f ? 1.0f : out4[3]);
-}
-/* Weave + chromatic aberration (M3): G and alpha at the weave point, R read
-   nearer the centre (scaled out), B further out (scaled in). k == 0 is the
-   weave-only path. (k is frame-uniform: computed host-side by speak_core's
-   closed form, like the weave displacement.) */
-inline void opticsSamplePixel(__global const float* img, int W, int H, int x, int y,
-                              float wdx, float wdy, float k, float* out4)
-{
-    float sx = (float)x - wdx, sy = (float)y - wdy;
-    weaveSamplePixel(img, W, H, sx, sy, out4);
-    if (k == 0.0f) return;
-    float dx = (float)x - 0.5f * (float)(W - 1);
-    float dy = (float)y - 0.5f * (float)(H - 1);
-    float o[4];
-    weaveSamplePixel(img, W, H, sx - k * dx, sy - k * dy, o);
-    out4[0] = o[0];
-    weaveSamplePixel(img, W, H, sx + k * dx, sy + k * dy, o);
-    out4[2] = o[2];
 }
 
 inline float scopeYStops(float inStops, int ch, const SpeakParams* pr, __global const float* stockLut)
@@ -1201,24 +920,20 @@ inline void deliverInput(const SpeakParams* pr, float r, float g, float b,
 }
 
 // ---------------------------------------------------------------------------
-// ON-IMAGE TEXT (v1.0, SPEC-1.0 S2) — the status strip and the Setup Guide.
+// ON-IMAGE TEXT (v1.0, SPEC-1.0 S2) — the status strip.
 //
 // The kernels RASTERIZE, they never compose: the strip's text is written by
 // the plugin into SpeakParams.statusText (packed 4 chars/int), so message
-// logic lives exactly once, in C++. The guide card is fixed documentation —
-// a character grid burned into each backend at build time, so the recipe
-// ships inside the plugin and cannot drift from it.
+// logic lives exactly once, in C++.
 //
 // 5x7 glyphs on a 6x9 cell, bit = row*5+col (row 0 top, col 0 left). ASCII
 // 32..126 at [0..94]; specials at [95..106] for text codes 1..8, 11, 12, 14,
 // 15 = check, middot, emdash, arrow, hline, vline, TL, TR, teeDown, teeUp,
 // BL, BR. Line-drawing glyphs (index >= 99) replicate their edge row/col
 // into the cell's spacing gap so wires CONNECT; text keeps its kerning.
-// Tables generated by the scratch gen_font.py/gen_guide.py masters.
+// Table generated by the scratch gen_font.py master.
 // ---------------------------------------------------------------------------
 #define SPEAK_FONT_GLYPHS 107
-#define SPEAK_GUIDE_ROWS 27
-#define SPEAK_GUIDE_COLS 66
 __constant ulong kSpeakFontBits[SPEAK_FONT_GLYPHS] = {
     0x000000000ul, 0x100421084ul, 0x00000294aul, 0x295f57d4aul,
     0x11f0707c4ul, 0x632222263ul, 0x593511526ul, 0x000001084ul,
@@ -1247,92 +962,6 @@ __constant ulong kSpeakFontBits[SPEAK_FONT_GLYPHS] = {
     0x000c60000ul, 0x0000f8000ul, 0x0088fa080ul, 0x0000f8000ul,
     0x108421084ul, 0x1084e0000ul, 0x108438000ul, 0x1084f8000ul,
     0x0000f9084ul, 0x0000e1084ul, 0x000039084ul,
-};
-// Per-row style of the guide card: 0 body, 1 title, 2 dim, 3 the blue
-// wire, 4 numbered step.
-__constant int kSpeakGuideStyle[SPEAK_GUIDE_ROWS] = { 1, 0, 0, 0, 4, 0, 4, 4, 0, 0, 0, 2, 2, 2, 3, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2 };
-__constant uchar kSpeakGuideText[SPEAK_GUIDE_ROWS * SPEAK_GUIDE_COLS] = {
-    83,80,69,65,75,32,2,32,83,69,84,85,80,32,71,85,73,68,69,32,3,32,
-    116,104,101,32,72,117,115,104,4,83,112,101,97,107,32,104,97,110,100,111,102,102,
-    32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    72,117,115,104,32,113,117,105,101,116,115,32,116,104,101,32,110,111,105,115,101,32,
-    97,116,32,116,104,101,32,70,73,82,83,84,32,110,111,100,101,59,32,83,112,101,
-    97,107,32,103,105,118,101,115,32,116,104,101,32,105,109,97,103,101,32,32,32,32,
-    105,116,115,32,118,111,105,99,101,32,97,116,32,116,104,101,32,76,65,83,84,46,
-    32,67,108,101,97,110,32,101,97,114,108,121,44,32,114,101,99,111,110,115,116,114,
-    117,99,116,32,108,97,116,101,46,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    49,32,2,32,79,110,32,72,117,115,104,58,32,116,117,114,110,32,79,78,32,34,
-    69,120,112,111,114,116,32,67,108,101,97,110,32,77,97,116,116,101,32,116,111,32,
-    65,108,112,104,97,34,44,32,116,104,101,110,32,32,32,32,32,32,32,32,32,32,
-    32,32,32,32,114,105,103,104,116,45,99,108,105,99,107,32,116,104,101,32,72,117,
-    115,104,32,110,111,100,101,32,4,32,79,70,88,32,65,108,112,104,97,32,4,32,
-    69,110,97,98,108,101,46,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    50,32,2,32,68,114,97,103,32,116,104,101,32,66,76,85,69,32,107,101,121,32,
-    119,105,114,101,32,102,114,111,109,32,72,117,115,104,32,105,110,116,111,32,83,112,
-    101,97,107,39,115,32,107,101,121,32,105,110,112,117,116,46,32,32,32,32,32,32,
-    51,32,2,32,79,110,32,83,112,101,97,107,58,32,77,97,116,116,101,32,83,111,
-    117,114,99,101,32,4,32,34,75,101,121,32,105,110,112,117,116,34,44,32,69,110,
-    97,98,108,101,32,71,114,97,105,110,32,79,78,46,32,32,32,32,32,32,32,32,
-    32,32,32,32,70,117,108,108,32,103,114,97,105,110,32,119,104,101,114,101,32,72,
-    117,115,104,32,99,108,101,97,110,101,100,32,100,101,101,112,32,40,116,101,120,116,
-    117,114,101,32,119,97,115,32,102,108,97,116,116,101,110,101,100,41,59,32,32,32,
-    32,32,32,32,77,97,116,116,101,32,70,108,111,111,114,32,119,104,101,114,101,32,
-    109,111,116,105,111,110,32,119,97,115,32,112,114,111,116,101,99,116,101,100,32,40,
-    114,101,97,108,32,110,111,105,115,101,32,115,117,114,118,105,118,101,100,41,46,32,
-    32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    7,5,5,5,5,5,5,8,32,32,32,32,32,32,32,32,32,32,7,5,5,5,
-    5,5,5,5,5,5,5,5,5,8,32,32,32,32,32,32,32,32,32,32,7,5,
-    5,5,5,5,5,5,8,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    6,32,72,117,115,104,32,6,5,5,5,5,5,5,5,5,5,5,6,32,121,111,
-    117,114,32,103,114,97,100,101,32,6,5,5,5,5,5,5,5,5,5,5,6,32,
-    83,112,101,97,107,32,6,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    14,5,5,11,5,5,5,15,32,32,32,32,32,32,32,32,32,32,14,5,5,5,
-    5,5,5,5,5,5,5,5,5,15,32,32,32,32,32,32,32,32,32,32,14,5,
-    5,11,5,5,5,5,15,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,32,14,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,32,75,69,
-    89,32,40,98,108,117,101,32,119,105,114,101,41,32,5,5,5,5,5,5,5,5,
-    5,15,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    84,104,101,32,116,104,114,101,101,32,115,101,116,117,112,115,58,32,32,32,32,32,
-    32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,103,114,97,105,110,32,115,104,97,112,101,100,32,98,121,32,116,104,101,32,
-    109,97,116,116,101,32,32,32,32,77,97,116,116,101,32,83,111,117,114,99,101,58,
-    32,75,101,121,32,105,110,112,117,116,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,117,110,105,102,111,114,109,32,103,114,97,105,110,44,32,110,111,32,119,105,
-    114,101,115,32,32,32,32,32,32,77,97,116,116,101,32,83,111,117,114,99,101,58,
-    32,79,102,102,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,110,111,32,103,114,97,105,110,44,32,105,109,97,103,101,32,117,110,116,111,
-    117,99,104,101,100,32,32,32,32,69,110,97,98,108,101,32,71,114,97,105,110,32,
-    111,102,102,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    84,104,101,32,111,110,101,32,114,117,108,101,58,32,108,101,97,118,101,32,72,117,
-    115,104,39,115,32,101,120,112,111,114,116,32,79,70,70,32,117,110,108,101,115,115,
-    32,83,112,101,97,107,32,99,111,110,115,117,109,101,115,32,105,116,46,32,32,32,
-    65,110,121,32,97,99,116,105,118,101,32,109,97,116,116,101,32,115,111,117,114,99,
-    101,32,105,115,32,67,79,78,83,85,77,69,68,32,104,101,114,101,58,32,83,112,
-    101,97,107,39,115,32,111,117,116,112,117,116,32,97,108,112,104,97,32,32,32,32,
-    103,111,101,115,32,111,112,97,113,117,101,44,32,115,111,32,116,104,101,32,109,97,
-    116,116,101,32,110,101,118,101,114,32,114,105,100,101,115,32,112,97,115,116,32,116,
-    104,105,115,32,110,111,100,101,46,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,
-    84,104,105,115,32,99,97,114,100,32,105,115,32,100,114,97,119,110,32,98,121,32,
-    116,104,101,32,114,101,110,100,101,114,32,107,101,114,110,101,108,32,105,116,115,101,
-    108,102,44,32,115,111,32,105,116,32,99,97,110,110,111,116,32,32,32,32,32,32,
-    100,114,105,102,116,32,102,114,111,109,32,116,104,101,32,112,108,117,103,105,110,32,
-    105,116,32,115,104,105,112,115,32,119,105,116,104,46,32,86,105,101,119,32,4,32,
-    82,101,115,117,108,116,32,116,111,32,103,114,97,100,101,46,32,32,32,32,32,32,
 };
 
 inline int fontIndexOf(int c)
@@ -1368,8 +997,8 @@ inline int statusLen(const SpeakParams* pr)
 }
 
 /* The one-line status strip (SPEC-1.0 §2): bottom-left, panel chrome like
-   the scopes — same scale rule, same palette, pinned through the weave by
-   the same overlay pass. Returns true when (x,y) belongs to the strip. */
+   the scopes — same scale rule, same palette. Returns true when (x,y)
+   belongs to the strip. */
 inline bool statusStripPixel(int x, int y, int W, int H, const SpeakParams* pr,
                              float* outR, float* outG, float* outB)
 {
@@ -1400,41 +1029,11 @@ inline bool statusStripPixel(int x, int y, int W, int H, const SpeakParams* pr,
     return true;
 }
 
-/* The Setup Guide view (SPEC-1.0 §2): the Hush->Speak recipe rendered by the
-   render kernel itself. Pure function of (x,y,W,H) — trivially parity-safe. */
-inline void guidePixel(int x, int y, int W, int H,
-                       float* outR, float* outG, float* outB)
-{
-    const int yd = H - 1 - y;
-    const int gw = SPEAK_GUIDE_COLS * 6, gh = SPEAK_GUIDE_ROWS * 9;
-    int gsc = (W * 92 / 100) / gw;                 /* integer scale, ~92% fit */
-    const int vs = (H * 92 / 100) / gh;
-    if (vs < gsc) gsc = vs;
-    if (gsc < 1) gsc = 1;
-    const int x0 = (W - gw * gsc) / 2, y0 = (H - gh * gsc) / 2;
-    *outR = *outG = *outB = 0.045f;                /* the card */
-    const int lx = x - x0, ly = yd - y0;
-    if (lx < 0 || ly < 0 || lx >= gw * gsc || ly >= gh * gsc) return;
-    const int col = lx / (6 * gsc), row = ly / (9 * gsc);
-    if (col >= SPEAK_GUIDE_COLS || row >= SPEAK_GUIDE_ROWS) return;
-    const int c = (int)kSpeakGuideText[row * SPEAK_GUIDE_COLS + col];
-    if (!fontBit(c, (ly - row * 9 * gsc) / gsc, (lx - col * 6 * gsc) / gsc)) return;
-    const int st = kSpeakGuideStyle[row];
-    if      (st == 1) { *outR = *outG = *outB = 0.95f; }                 /* title */
-    else if (st == 2) { *outR = *outG = *outB = 0.55f; }                 /* dim */
-    else if (st == 3) { *outR = 0.30f; *outG = 0.55f; *outB = 0.98f; }   /* the blue wire */
-    else if (st == 4) { *outR = 0.95f; *outG = 0.82f; *outB = 0.55f; }   /* steps */
-    else              { *outR = *outG = *outB = 0.78f; }                 /* body */
-}
-
-inline void processPixel(float r, float g, float b, float srcA,
-                         float scatR, float scatG, float scatB,
+inline void processPixel(float r, float g, float b,
                          float softR, float softG, float softB,
-                         float bloomR, float bloomG, float bloomB,
                          int x, int y, int W, int H,
                          const SpeakParams* pr, __global const uint* stats,
                          __global const float* stockLut,
-                         int drawScopes,
                          float* outR, float* outG, float* outB)
 {
     int cs = pr->inputColorSpace;
@@ -1442,22 +1041,15 @@ inline void processPixel(float r, float g, float b, float srcA,
     bool stockOn = stockActive(pr);
     bool dyeOn = (pr->enableDye != 0) && dyeActive(&pr->profile);
     bool splitOn = (pr->enableSplit != 0) && splitActive(&pr->profile);
-    bool grainOn = grainActive(pr);
-    bool bloomOn = bloomActive(pr);
-    bool vignOn = vignActive(pr);
     bool expOn = exposureActive(pr);
     bool softOn = softActive(pr);
     bool bake = (pr->outputMode == 1);
-    if (!toneOn && !stockOn && !dyeOn && !splitOn && !grainOn && !bloomOn && !vignOn &&
-        !expOn && !softOn && !bake) {
+    if (!toneOn && !stockOn && !dyeOn && !splitOn && !expOn && !softOn && !bake) {
         *outR = r; *outG = g; *outB = b;
     } else {
         float mr, mg, mb;
-        lookLinear(r, g, b, scatR, scatG, scatB, vignGain(x, y, W, H, pr),
-                   pr, stockLut, &mr, &mg, &mb);
+        lookLinear(r, g, b, pr, stockLut, &mr, &mg, &mb);
         softApplyPixel(&mr, &mg, &mb, softR, softG, softB, pr);
-        applyGrain(&mr, &mg, &mb, srcA, x, y, H, pr);
-        bloomApplyPixel(&mr, &mg, &mb, bloomR, bloomG, bloomB, pr);
         if (bake) {
             float rr, rg, rb;
             gamutToRec709Lin(cs, mr, mg, mb, &rr, &rg, &rb);
@@ -1476,100 +1068,7 @@ inline void processPixel(float r, float g, float b, float srcA,
     if (pr->viewMode == 2 || (pr->viewMode == 1 && x < W / 2))
         deliverInput(pr, r, g, b, outR, outG, outB);
 
-    // Isolated-scatter view: the ACTUAL injected re-exposure a * w_c * S_c,
-    // delivered through the SAME output transform as the picture. Deliberately
-    // NOT auto-normalized — see speak_core.h.
-    if (pr->viewMode == 3) {
-        float a = halAmountOf(pr);
-        float on = (toneOn || stockOn) ? 1.0f : 0.0f;
-        float sr = on * a * kHalWeight[0] * scatR;
-        float sg = on * a * kHalWeight[1] * scatG;
-        float sb = on * a * kHalWeight[2] * scatB;
-        if (bake) {
-            float rr, rg, rb;
-            gamutToRec709Lin(cs, sr, sg, sb, &rr, &rg, &rb);
-            sr = rr < 0.0f ? 0.0f : rr;
-            sg = rg < 0.0f ? 0.0f : rg;
-            sb = rb < 0.0f ? 0.0f : rb;
-            *outR = encodeFromLinear(1, sr);
-            *outG = encodeFromLinear(1, sg);
-            *outB = encodeFromLinear(1, sb);
-        } else {
-            *outR = encodeFromLinear(cs, sr);
-            *outG = encodeFromLinear(cs, sg);
-            *outB = encodeFromLinear(cs, sb);
-        }
-    }
-
-    /* Isolated-grain view: 18% gray + the EXACT grain increment this pixel
-       received, through the same output transform. Never auto-gained. */
-    if (pr->viewMode == 4) {
-        float pr0, pg0, pb0, pr1, pg1, pb1;
-        lookLinear(r, g, b, scatR, scatG, scatB, vignGain(x, y, W, H, pr),
-                   pr, stockLut, &pr0, &pg0, &pb0);
-        softApplyPixel(&pr0, &pg0, &pb0, softR, softG, softB, pr);
-        pr1 = pr0; pg1 = pg0; pb1 = pb0;
-        applyGrain(&pr1, &pg1, &pb1, srcA, x, y, H, pr);
-        float gr = k18Gray + (pr1 - pr0);
-        float gg = k18Gray + (pg1 - pg0);
-        float gb = k18Gray + (pb1 - pb0);
-        if (bake) {
-            float rr, rg, rb;
-            gamutToRec709Lin(cs, gr, gg, gb, &rr, &rg, &rb);
-            gr = rr < 0.0f ? 0.0f : rr;
-            gg = rg < 0.0f ? 0.0f : rg;
-            gb = rb < 0.0f ? 0.0f : rb;
-            *outR = encodeFromLinear(1, gr);
-            *outG = encodeFromLinear(1, gg);
-            *outB = encodeFromLinear(1, gb);
-        } else {
-            gr = gr < 0.0f ? 0.0f : gr;
-            gg = gg < 0.0f ? 0.0f : gg;
-            gb = gb < 0.0f ? 0.0f : gb;
-            *outR = encodeFromLinear(cs, gr);
-            *outG = encodeFromLinear(cs, gg);
-            *outB = encodeFromLinear(cs, gb);
-        }
-    }
-
-    /* Isolated-bloom view: gray + the SIGNED delta (out - look); the borrow
-       at sources is negative, the halo positive — see speak_core.h. */
-    if (pr->viewMode == 5) {
-        float lr0, lg0, lb0, lr1, lg1, lb1;
-        lookLinear(r, g, b, scatR, scatG, scatB, vignGain(x, y, W, H, pr),
-                   pr, stockLut, &lr0, &lg0, &lb0);
-        softApplyPixel(&lr0, &lg0, &lb0, softR, softG, softB, pr);
-        applyGrain(&lr0, &lg0, &lb0, srcA, x, y, H, pr);
-        lr1 = lr0; lg1 = lg0; lb1 = lb0;
-        bloomApplyPixel(&lr1, &lg1, &lb1, bloomR, bloomG, bloomB, pr);
-        float gr = k18Gray + (lr1 - lr0);
-        float gg = k18Gray + (lg1 - lg0);
-        float gb = k18Gray + (lb1 - lb0);
-        if (bake) {
-            float rr, rg, rb;
-            gamutToRec709Lin(cs, gr, gg, gb, &rr, &rg, &rb);
-            gr = rr < 0.0f ? 0.0f : rr;
-            gg = rg < 0.0f ? 0.0f : rg;
-            gb = rb < 0.0f ? 0.0f : rb;
-            *outR = encodeFromLinear(1, gr);
-            *outG = encodeFromLinear(1, gg);
-            *outB = encodeFromLinear(1, gb);
-        } else {
-            gr = gr < 0.0f ? 0.0f : gr;
-            gg = gg < 0.0f ? 0.0f : gg;
-            gb = gb < 0.0f ? 0.0f : gb;
-            *outR = encodeFromLinear(cs, gr);
-            *outG = encodeFromLinear(cs, gg);
-            *outB = encodeFromLinear(cs, gb);
-        }
-    }
-
-    /* The Setup Guide view (v1.0, SPEC-1.0 S2): the recipe card, drawn by
-       the kernel itself; the strip and scopes overlay it below (chrome). */
-    if (pr->viewMode == 6)
-        guidePixel(x, y, W, H, outR, outG, outB);
-
-    if (drawScopes != 0) {
+    {
         float sr, sg, sb;
         if (hdScopePixel(x, y, W, H, pr, stockLut, stats, &sr, &sg, &sb)) { *outR = sr; *outG = sg; *outB = sb; }
         if (densityScopePixel(x, y, W, H, pr, stats, &sr, &sg, &sb)) { *outR = sr; *outG = sg; *outB = sb; }
@@ -1578,55 +1077,24 @@ inline void processPixel(float r, float g, float b, float srcA,
 }
 
 // ---------------------------------------------------------------------------
-// The scatter pyramid, mirroring buildHalScatter in speak_core.h. Four passes:
-//   excess (full res, level 0) -> decimate (once per level, fine to coarse) ->
+// The softening pyramid, mirroring buildSoftScatter in speak_core.h:
+//   look (full res, level 0) -> decimate (once per level, fine to coarse) ->
 //   accum (once per level, COARSE TO FINE, in place) -> normalize (full res).
-// The host skips them all when halation is inactive, and the readers below gate
-// on the SAME condition, so nothing ever touches the placeholder binding that
-// stands in for the buffers in that case.
+// The host skips them all when softening is inactive, and the readers below
+// gate on the SAME condition, so nothing ever touches the placeholder binding
+// that stands in for the buffers in that case.
 // ---------------------------------------------------------------------------
-
-// Level 0: the per-channel scene-linear highlight excess. THRESHOLD BEFORE
-// DECIMATION — mean(max(0, l-t)) != max(0, mean(l)-t).
-__kernel void SpeakExcessKernel(SpeakParams p, int W, int H,
-                                __global const float* src, __global float* arena)
-{
-    int x = get_global_id(0);
-    int y = get_global_id(1);
-    if (x >= W || y >= H) return;
-    int cs = p.inputColorSpace;
-    float th = p.profile.halThresh;
-    size_t i = ((size_t)y * W + x) * 4;
-    size_t o = ((size_t)y * W + x) * 3;
-    /* vignette first: light the lens never delivered cannot halate; the
-       exposure stage before it (M3) */
-    float vg = vignGain(x, y, W, H, &p);
-    float lr, lg, lb;
-    sceneLinear(cs, src[i + 0], src[i + 1], src[i + 2], vg, &p, &lr, &lg, &lb);
-    arena[o + 0] = halExcess(lr, th);
-    arena[o + 1] = halExcess(lg, th);
-    arena[o + 2] = halExcess(lb, th);
-}
 
 // One dispatch per level L = 1..nLev-1: build level L from level L-1. Reads and
 // writes disjoint regions of the same arena, so the only ordering requirement is
 // between dispatches (see the host's barriers).
 //
 // The level geometry arrives as ARGUMENTS rather than being derived here from L.
-// The host computes it with its own textual mirror of halLevelInfo, so this
-// kernel body stays a line-for-line port of buildHalScatter's inner loop — the
-// host loop above it now carries the two halLevelInfo(L-1)/halLevelInfo(L) calls
-// that the core's loop body has.
-//
 // This is NOT a style choice. Apple's OpenCL optimizer MISCOMPILES the in-kernel
 // form: with `halLevelInfo(W,H,L-1,&sw,&sh,&so)` feeding halFetch's clamped tap
 // addressing, levels >= 3 come out as ~0.5 * source[x + dw] instead of the 4x4
-// binomial mean (levels 0-2 are unaffected, which is why a small frame looks
-// fine). Verified: -cl-opt-disable fixes it; passing the SOURCE geometry (sw,sh,
-// so) as args fixes it; passing only the DEST geometry does not. This is the
-// same class of defect as the global-int32-atomics miscompile that already
-// forces the stats pass to be skipped on this runtime. The arithmetic is
-// unchanged — it just happens on the host now.
+// binomial mean. Passing the SOURCE geometry as args fixes it. The arithmetic
+// is unchanged — it just happens on the host now.
 __kernel void SpeakDecimateKernel(int sw, int sh, int so, int dw, int dh, int doff,
                                   __global float* arena)
 {
@@ -1642,72 +1110,46 @@ __kernel void SpeakDecimateKernel(int sw, int sh, int so, int dw, int dh, int do
 // One dispatch per level L = nLev-1 down to 0, COARSE TO FINE, with the grid set
 // to LEVEL L's dims: acc_L = w_L * level_L + upsample_2x(acc_{L+1}), written IN
 // PLACE. Level L reads level L+1, which the PREVIOUS dispatch wrote, so the
-// host's barrier between levels is required. Geometry comes in as args (see
-// halAccumPixel's header). `cw/ch/coff` are level L+1's and are unread at
-// L == nLev-1.
-__kernel void SpeakAccumKernel(SpeakParams p, int H, int L, int nLev,
-                               float coreFall, float skirtFall, int isBloom,
+// host's barrier between levels is required. `cw/ch/coff` are level L+1's and
+// are unread at L == nLev-1.
+__kernel void SpeakAccumKernel(int H, int L, int nLev,
+                               float coreFall, float skirtFall,
                                int lw, int lh, int off, int cw, int ch, int coff,
                                __global float* arena)
 {
     int x = get_global_id(0);
     int y = get_global_id(1);
     if (x >= lw || y >= lh) return;
-    /* isBloom selects the pyramid: 0 halation, 1 bloom, 2 softening (M3) */
-    float sig = (isBloom == 1) ? bloomSigmaPx(H, &p)
-              : ((isBloom == 2) ? softSigmaPx(H) : halSigmaPx(H, &p));
     float v[3];
-    halAccumPixel(arena, L, nLev, sig, coreFall, skirtFall,
+    halAccumPixel(arena, L, nLev, softSigmaPx(H), coreFall, skirtFall,
                   lw, lh, off, cw, ch, coff, x, y, v);
     size_t o = ((size_t)off + (size_t)y * lw + x) * 3;
     arena[o + 0] = v[0]; arena[o + 1] = v[1]; arena[o + 2] = v[2];
 }
 
-// Normalize level 0 into the scatter plane: sum(w) = 1 => energy preserved.
+// Normalize level 0 into the softening field: sum(w) = 1 => mean preserved.
 // `inv` is recomputed here rather than passed in from the host so it uses the
-// very same in-kernel halLevelWeight the accumulate used. `isBloom` selects
-// the sigma; the veil share and its weight are computed IN-KERNEL from the
-// same halWeightSum, so no host-side exp2 can drift the scale. Halation runs
-// this with isBloom = 0 (veil 0) and a placeholder mean binding whose value
-// is multiplied by that zero — the binding just has to be valid and finite.
-__kernel void SpeakNormalizeKernel(SpeakParams p, int W, int H,
-                                   float coreFall, float skirtFall, int isBloom,
-                                   __global const float* arena, __global float* scat,
-                                   __global const float* meanC)
+// very same in-kernel halLevelWeight the accumulate used.
+__kernel void SpeakNormalizeKernel(int W, int H, float coreFall, float skirtFall,
+                                   __global const float* arena, __global float* scat)
 {
     int x = get_global_id(0);
     int y = get_global_id(1);
     if (x >= W || y >= H) return;
     int nLev = halLevelCount(W, H);
-    /* isBloom: 0 halation, 1 bloom (the only one with a veil), 2 softening (M3) */
-    float sig = (isBloom == 1) ? bloomSigmaPx(H, &p)
-              : ((isBloom == 2) ? softSigmaPx(H) : halSigmaPx(H, &p));
-    float base = halWeightSum(nLev, sig, coreFall, skirtFall);
-    float veil = 0.0f;
-    if (isBloom == 1) {
-        float v = clampf(p.profile.bloomVeil, 0.0f, 0.9f);
-        if (v > 0.0f) veil = v / (1.0f - v) * base;
-    }
-    float inv = 1.0f / (base + veil);
+    float inv = 1.0f / halWeightSum(nLev, softSigmaPx(H), coreFall, skirtFall);
     size_t k = ((size_t)y * W + x) * 3;
-    /* meanC is only READ for bloom: halation and softening bind a placeholder
-       whose contents are undefined, and 0 * NaN is NaN — the guard is the fix. */
-    float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f;
-    if (isBloom == 1) { a0 = veil * meanC[0]; a1 = veil * meanC[1]; a2 = veil * meanC[2]; }
-    scat[k + 0] = (arena[k + 0] + a0) * inv;
-    scat[k + 1] = (arena[k + 1] + a1) * inv;
-    scat[k + 2] = (arena[k + 2] + a2) * inv;
+    scat[k + 0] = arena[k + 0] * inv;
+    scat[k + 1] = arena[k + 1] * inv;
+    scat[k + 2] = arena[k + 2] * inv;
 }
 
 // Scope measurement pass: bin the frame on a stride-2 grid. Integer atomics are
-// order-independent, so the counts are identical on every backend.
-//
-// It reads the SCATTER plane: the density parade must measure the HALATED
-// result. A scatter-blind scope is a bug parity CANNOT catch — every backend
-// would agree on the same wrong parade (see the lookLinear header in the core).
+// order-independent, so the counts are identical on every backend. The density
+// parade must measure the SOFTENED result; sscat is only dereferenced when the
+// host built it.
 __kernel void SpeakStatsKernel(SpeakParams p, int W, int H,
-                               __global const float* src, __global const float* scat,
-                               __global const float* bscat,
+                               __global const float* src,
                                volatile __global uint* stats,
                                __global const float* stockLut,
                                __global const float* sscat)
@@ -1721,23 +1163,10 @@ __kernel void SpeakStatsKernel(SpeakParams p, int W, int H,
         atomic_inc(&stats[SPEAK_STATS_HIST_EXP + bin]);
     }
     if (p.scopeDensity != 0) {
-        // Mirrors the core's `scat ? scat[j] : 0.0f`: the host builds the plane
-        // under exactly this condition, so a false `hal` means the binding is a
-        // placeholder and must not be dereferenced.
-        bool hal = halActive(&p) || (p.viewMode == 3);
-        float sR = 0.0f, sG = 0.0f, sB = 0.0f;
-        if (hal) { sR = scat[j + 0]; sG = scat[j + 1]; sB = scat[j + 2]; }
         float mr, mg, mb;
-        lookLinear(src[i + 0], src[i + 1], src[i + 2], sR, sG, sB,
-                   vignGain(x, y, W, H, &p), &p, stockLut, &mr, &mg, &mb);
-        /* Softening, grain and bloom are part of the result, so the parade
-           measures them (G17's rule; sscat / bscat are only dereferenced when
-           the host built them). */
+        lookLinear(src[i + 0], src[i + 1], src[i + 2], &p, stockLut, &mr, &mg, &mb);
         if (softActive(&p))
             softApplyPixel(&mr, &mg, &mb, sscat[j + 0], sscat[j + 1], sscat[j + 2], &p);
-        applyGrain(&mr, &mg, &mb, src[i + 3], x, y, H, &p);
-        if (bloomActive(&p))
-            bloomApplyPixel(&mr, &mg, &mb, bscat[j + 0], bscat[j + 1], bscat[j + 2], &p);
         int col = wfColOf(x, W);
         atomic_inc(&stats[wfIdx(0, col, wfRowOf(density10(mr)))]);
         atomic_inc(&stats[wfIdx(1, col, wfRowOf(density10(mg)))]);
@@ -1758,10 +1187,9 @@ __kernel void SpeakStatsMaxKernel(__global uint* stats)
 }
 
 __kernel void SpeakKernel(SpeakParams p, int W, int H,
-                          __global const float* src, __global const float* scat,
-                          __global const float* bscat,
+                          __global const float* src,
                           __global float* dst, __global const uint* stats,
-                          int drawScopes, __global const float* stockLut,
+                          __global const float* stockLut,
                           __global const float* sscat)
 {
     int x = get_global_id(0);
@@ -1769,111 +1197,31 @@ __kernel void SpeakKernel(SpeakParams p, int W, int H,
     if (x >= W || y >= H) return;
     int i = (y * W + x) * 4;
     int j = (y * W + x) * 3;
-    // Mirrors speakFrame's `sc ? sc[j] : 0.0f` — same gate as the host's, so the
-    // placeholder binding used when halation is off is never dereferenced.
-    bool hal = halActive(&p) || (p.viewMode == 3);
-    float sR = 0.0f, sG = 0.0f, sB = 0.0f;
-    if (hal) { sR = scat[j + 0]; sG = scat[j + 1]; sB = scat[j + 2]; }
-    // ... and for the softening plane (M3)
+    // Mirrors speakFrame's `ss ? ss[j] : 0.0f` — same gate as the host's, so
+    // the placeholder binding used when softening is off is never dereferenced.
     float fR = 0.0f, fG = 0.0f, fB = 0.0f;
     if (softActive(&p)) { fR = sscat[j + 0]; fG = sscat[j + 1]; fB = sscat[j + 2]; }
-    // Same rule for the bloom plane: the host builds it only when bloom is
-    // active (a bloom view with bloom off shows a zero delta on gray).
-    bool blm = bloomActive(&p) || (p.viewMode == 5);
-    float bR = 0.0f, bG = 0.0f, bB = 0.0f;
-    if (blm && bloomActive(&p)) { bR = bscat[j + 0]; bG = bscat[j + 1]; bB = bscat[j + 2]; }
     float oR, oG, oB;
-    processPixel(src[i + 0], src[i + 1], src[i + 2], src[i + 3], sR, sG, sB,
-                 fR, fG, fB, bR, bG, bB, x, y, W, H, &p, stats, stockLut, drawScopes, &oR, &oG, &oB);
-    dst[i + 0] = oR; dst[i + 1] = oG; dst[i + 2] = oB; dst[i + 3] = p.maskExternal ? 1.0f : src[i + 3];
+    processPixel(src[i + 0], src[i + 1], src[i + 2],
+                 fR, fG, fB, x, y, W, H, &p, stats, stockLut, &oR, &oG, &oB);
+    dst[i + 0] = oR; dst[i + 1] = oG; dst[i + 2] = oB; dst[i + 3] = src[i + 3];
 }
 
-// A LOOK field into arena level 0. stage 0: the look WITHOUT grain — the
-// field Softening blurs (M3). stage 1: the look's working-linear output
-// (softening and grain included) — the field bloom scatters. Mirrors
-// speakFrame's two lookBuf passes; the main kernel RECOMPUTES the same values
-// per pixel, so they cannot disagree.
+// The look into arena level 0 — the field Softening blurs (M3), finite-guarded
+// (speak_core.h bloomFinite). Mirrors speakFrame's lookBuf pass; the main
+// kernel RECOMPUTES the same values per pixel, so they cannot disagree.
 __kernel void SpeakLookKernel(SpeakParams p, int W, int H,
-                              __global const float* src, __global const float* scat,
-                              __global float* arena, __global const float* stockLut,
-                              int stage, __global const float* sscat)
+                              __global const float* src,
+                              __global float* arena, __global const float* stockLut)
 {
     int x = get_global_id(0);
     int y = get_global_id(1);
     if (x >= W || y >= H) return;
     size_t i = ((size_t)y * W + x) * 4;
     size_t j = ((size_t)y * W + x) * 3;
-    bool hal = halActive(&p) || (p.viewMode == 3);
-    float sR = 0.0f, sG = 0.0f, sB = 0.0f;
-    if (hal) { sR = scat[j + 0]; sG = scat[j + 1]; sB = scat[j + 2]; }
     float lr, lg, lb;
-    lookLinear(src[i + 0], src[i + 1], src[i + 2], sR, sG, sB,
-               vignGain(x, y, W, H, &p), &p, stockLut, &lr, &lg, &lb);
-    if (stage == 0) {   /* the softening source: no grain; finite-guarded like bloom's (speak_core.h) */
-        arena[j + 0] = bloomFinite(lr); arena[j + 1] = bloomFinite(lg); arena[j + 2] = bloomFinite(lb);
-        return;
-    }
-    if (softActive(&p))
-        softApplyPixel(&lr, &lg, &lb, sscat[j + 0], sscat[j + 1], sscat[j + 2], &p);
-    applyGrain(&lr, &lg, &lb, src[i + 3], x, y, H, &p);
-    /* contain non-finite inputs to ONE pixel — see speak_core.h bloomFinite */
+    lookLinear(src[i + 0], src[i + 1], src[i + 2], &p, stockLut, &lr, &lg, &lb);
     arena[j + 0] = bloomFinite(lr); arena[j + 1] = bloomFinite(lg); arena[j + 2] = bloomFinite(lb);
-}
-
-// The veil's source: the frame mean, computed by ONE work-item over the
-// coarsest level (geometry passed in as scalars, like the other per-level
-// kernels). ~96 reads; DELIBERATELY atomics-free — Apple's OpenCL runtime
-// miscompiles global int32 atomics, so no new pass may lean on them.
-__kernel void SpeakBloomMeanKernel(int cw, int ch, int coff,
-                                   __global const float* arena, __global float* meanC)
-{
-    if (get_global_id(0) != 0 || get_global_id(1) != 0) return;
-    float m0 = 0.0f, m1 = 0.0f, m2 = 0.0f;
-    for (int y = 0; y < ch; ++y)
-        for (int x = 0; x < cw; ++x) {
-            size_t o = ((size_t)coff + (size_t)y * cw + x) * 3;
-            m0 += arena[o + 0]; m1 += arena[o + 1]; m2 += arena[o + 2];
-        }
-    float invN = 1.0f / ((float)cw * (float)ch);
-    meanC[0] = m0 * invN; meanC[1] = m1 * invN; meanC[2] = m2 * invN;
-}
-
-// The gate displaces the finished picture as one rigid sub-pixel move (all
-// four channels: the matte rides with the pixels it describes), R and B
-// additionally scaled about the centre by the chromatic aberration (M3).
-// dx/dy/caK are computed HOST-side by the same speak_core closed forms —
-// frame-uniform.
-__kernel void SpeakWeaveKernel(int W, int H, float dx, float dy, float caK,
-                               __global const float* pre, __global float* dst)
-{
-    int x = get_global_id(0);
-    int y = get_global_id(1);
-    if (x >= W || y >= H) return;
-    float out4[4];
-    opticsSamplePixel(pre, W, H, x, y, dx, dy, caK, out4);
-    size_t i = ((size_t)y * W + x) * 4;
-    dst[i + 0] = out4[0]; dst[i + 1] = out4[1]; dst[i + 2] = out4[2]; dst[i + 3] = out4[3];
-}
-
-// Scopes on top of the displaced picture — panel chrome does not weave.
-__kernel void SpeakScopeOverlayKernel(SpeakParams p, int W, int H,
-                                      __global const uint* stats, __global float* dst,
-                                      __global const float* stockLut)
-{
-    int x = get_global_id(0);
-    int y = get_global_id(1);
-    if (x >= W || y >= H) return;
-    float sr, sg, sb;
-    size_t i = ((size_t)y * W + x) * 4;
-    if (hdScopePixel(x, y, W, H, &p, stockLut, stats, &sr, &sg, &sb)) {
-        dst[i + 0] = sr; dst[i + 1] = sg; dst[i + 2] = sb;
-    }
-    if (densityScopePixel(x, y, W, H, &p, stats, &sr, &sg, &sb)) {
-        dst[i + 0] = sr; dst[i + 1] = sg; dst[i + 2] = sb;
-    }
-    if (statusStripPixel(x, y, W, H, &p, &sr, &sg, &sb)) {
-        dst[i + 0] = sr; dst[i + 1] = sg; dst[i + 2] = sb;
-    }
 }
 )CLC";
 
@@ -1904,8 +1252,8 @@ public:
 
 // Host-side mirrors of speak_core.h's pyramid geometry — the dispatch sizes and
 // the buffer sizes MUST be the same arithmetic the kernels use, so these are
-// textual ports of halLevelCount/halLevelInfo/halArenaPixels/halAmountOf/
-// halActive, exactly like the CLC copies above.
+// textual ports of halLevelCount/halLevelInfo/halArenaPixels, exactly like the
+// CLC copies above.
 int halLevelCount(int W, int H)
 {
     int n = 1, w = W, h = H;
@@ -1927,129 +1275,36 @@ int halArenaPixels(int W, int H)
     halLevelInfo(W, H, n, lw, lh, off);   // offset just past the last level
     return off;
 }
-float halAmountOf(const SpeakParams& pr)
-{
-    return (pr.enableHalation != 0) ? pr.profile.halAmount : 0.0f;
-}
-bool halActive(const SpeakParams& pr)
-{
-    return ((pr.enableTone != 0) || (pr.stockMode != 0)) && (pr.strength > 0.0f) && (halAmountOf(pr) > 0.0f);
-}
 
-// ---- bloom / weave host mirrors of speak_core.h (kept textually parallel,
-// same set as the Metal host's). The fall rates ride to the kernels as
-// ARGUMENTS — the in-string constants were deleted on purpose (a constant
-// nothing reads is a knob that cannot fire).
+// The fall rates ride to the kernels as ARGUMENTS — the in-string constants
+// were deleted on purpose (a constant nothing reads is a knob that cannot fire).
 static const float kHostHalCoreFall    = 3.0f;   // == kHalCoreFall in the core
-static const float kHostHalSkirtFall   = 1.0f;
-static const float kHostBloomSkirtFall = 0.5f;
 static const float kHostSoftSkirtFall  = 3.0f;   // == kSoftSkirtFall in the core (M3)
-static const float kHostCACornerPct    = 0.3f;   // == kCACornerPct in the core (M3)
 
-float hostClampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
-float bloomAmountOf(const SpeakParams& pr)
-{
-    return (pr.enableDiffusion != 0) ? hostClampf(pr.profile.bloomAmount, 0.0f, 1.0f) : 0.0f;
-}
-bool bloomActive(const SpeakParams& pr)
-{
-    return (pr.strength > 0.0f) && (bloomAmountOf(pr) > 0.0f);
-}
-// ---- gate weave, host side: the displacement is frame-uniform, so it is
-// computed here with speak_core.h's exact closed form and passed to the
-// kernel as scalars (textually parallel copies of weaveDisp and its parts).
-bool weaveActive(const SpeakParams& pr)
-{
-    return (pr.enableTemporal != 0) && (pr.strength > 0.0f)
-        && (pr.profile.weaveAmount > 0.0f)
-        && (pr.viewMode == SPEAK_VIEW_RESULT);
-}
-float hostGrainHash(uint32_t ix, uint32_t iy, uint32_t f, uint32_t ch)
-{
-    uint32_t h = ix * 374761393u + iy * 668265263u + f * 2246822519u + ch * 3266489917u;
-    h = (h ^ (h >> 13)) * 1274126177u;
-    h ^= h >> 16;
-    return (static_cast<float>(h & 0xFFFFFFu) / 16777215.0f) * 2.0f - 1.0f;
-}
-float hostWeaveSmooth1D(float t, uint32_t salt)
-{
-    const float tf = std::floor(t);
-    const int i0 = static_cast<int>(tf);
-    const float fr = t - tf;
-    const float sm = fr * fr * (3.0f - 2.0f * fr);
-    const float n0 = hostGrainHash(static_cast<uint32_t>(i0),     0x5EA7u, 0u, salt);
-    const float n1 = hostGrainHash(static_cast<uint32_t>(i0 + 1), 0x5EA7u, 0u, salt);
-    return n0 + (n1 - n0) * sm;
-}
-void hostWeaveDisp(const SpeakParams& pr, int H, float& dx, float& dy)
-{
-    dx = 0.0f; dy = 0.0f;
-    if (!weaveActive(pr)) return;
-    const float amp = pr.profile.weaveAmount * 0.01f * static_cast<float>(H)
-                    * hostClampf(pr.strength, 0.0f, 1.0f);
-    const float speed = pr.profile.weaveSpeed > 0.0f ? pr.profile.weaveSpeed : 1.0f;
-    const float t = static_cast<float>(pr.frameIndex) * speed;
-    float sx = 0.0f, sy = 0.0f, norm = 0.0f;
-    for (int o = 0; o < 6; ++o) {                       // kWeaveOctaves
-        const float period = static_cast<float>(1 << (o + 1));
-        const float a = period;
-        sx += a * hostWeaveSmooth1D(t / period, static_cast<uint32_t>(2 * o));
-        sy += a * hostWeaveSmooth1D(t / period, static_cast<uint32_t>(2 * o + 1));
-        norm += a;
-    }
-    dx = amp * sx / norm;
-    dy = amp * 1.4f * sy / norm;
-}
-// ---- M3 host mirrors: softening's enable, and the chromatic aberration's
-// frame-uniform radial scale (speak_core.h caActive / caScale, textually).
 bool softActive(const SpeakParams& pr)
 {
     return (pr.strength > 0.0f) && (((pr.enableDiffusion != 0) ? pr.soften : 0.0f) > 0.0f);
-}
-bool caActive(const SpeakParams& pr)
-{
-    return (pr.enableOptics != 0) && (pr.strength > 0.0f)
-        && (pr.chromaAb > 0.0f)
-        && (pr.viewMode == SPEAK_VIEW_RESULT);
-}
-float hostCAScale(int W, int H, const SpeakParams& pr)
-{
-    if (!caActive(pr)) return 0.0f;
-    const float cx = 0.5f * static_cast<float>(W - 1);
-    const float cy = 0.5f * static_cast<float>(H - 1);
-    const float rhd = std::sqrt(cx * cx + cy * cy);
-    return kHostCACornerPct * 0.01f * static_cast<float>(H) * pr.chromaAb
-         * hostClampf(pr.strength, 0.0f, 1.0f) / rhd;
 }
 
 struct SpeakRes {
     cl_kernel k = NULL;         // main
     cl_kernel kStats = NULL;    // scope measurement pass
     cl_kernel kMax = NULL;      // bin-max finalize
-    cl_kernel kExcess = NULL;   // scatter pyramid: level 0 highlight excess
-    cl_kernel kDecimate = NULL; // scatter pyramid: level L from level L-1
-    cl_kernel kAccum = NULL;    // scatter pyramid: coarse-to-fine accumulate, in place
-    cl_kernel kNorm = NULL;     // scatter pyramid: normalize level 0 into the plane
-    cl_kernel kLook = NULL;     // softening / bloom: a look field into arena level 0
-    cl_kernel kBloomMean = NULL;// bloom: coarsest-level mean (the veil's source)
-    cl_kernel kWeave = NULL;    // gate weave: Catmull-Rom resample of the pre-copy
-    cl_kernel kScopeOverlay = NULL; // scopes after the weave, pinned
+    cl_kernel kDecimate = NULL; // softening pyramid: level L from level L-1
+    cl_kernel kAccum = NULL;    // softening pyramid: coarse-to-fine accumulate, in place
+    cl_kernel kNorm = NULL;     // softening pyramid: normalize level 0 into the plane
+    cl_kernel kLook = NULL;     // softening: the look field into arena level 0
     cl_mem stats = NULL;
-    // The veil mean: 4 floats, fixed size like `stats`, allocated once and
-    // zero-filled — the halation normalize binds it with veil = 0, and
-    // 0 * (uninitialized NaN) would poison the whole scatter plane.
-    cl_mem mean = NULL;
-    // Unlike `stats` (fixed size, allocated once), these two are SIZE-DEPENDENT:
+    // A small always-allocated placeholder, bound where no stock is active.
+    cl_mem placeholder = NULL;
+    // Unlike `stats` (fixed size, allocated once), these are SIZE-DEPENDENT:
     // the OFX host hands us any image size and it changes between renders (proxy
     // vs full res, different clips). Cache the allocated size and grow when it is
     // no longer enough — otherwise the first proxy->full-res switch overruns.
     // Growth-only: an oversized buffer is harmless (every offset is recomputed
     // from W,H on both sides), and it avoids reallocating on every size wobble.
     cl_mem arena = NULL; size_t arenaBytes = 0;
-    cl_mem scat = NULL;  size_t scatBytes = 0;
-    cl_mem bscat = NULL; size_t bscatBytes = 0;  // bloom scatter (LOOK-referred)
     cl_mem sscat = NULL; size_t sscatBytes = 0;  // M3 softening: the normalized small blur
-    cl_mem pre = NULL;   size_t preBytes = 0;    // weave / CA: the pre-displacement picture
     // Stock LUT mode: one device copy per loaded stock (SpeakStockTables.id),
     // uploaded the first time that stock renders on this queue — never per frame.
     std::map<int, cl_mem> stockBufs;
@@ -2074,28 +1329,17 @@ void RunOpenCLSpeak(void* p_CmdQ, int p_Width, int p_Height,
     SpeakParams params = p_Params;
     int W = p_Width, H = p_Height;
 
-    // Mirror speak_core.h's speakFrame gate. When halation is inactive the whole
-    // three-pass scatter chain is skipped and the buffers stay at their minimum
-    // placeholder size — the identity path stays bit-exact AND free. The kernels
-    // gate their scatter reads on this same condition, so the placeholder
+    // Mirror speak_core.h's speakFrame gate. When softening is inactive the
+    // whole pyramid chain is skipped and the buffers stay at their minimum
+    // placeholder size — the identity path stays bit-exact AND free. The
+    // kernels gate their reads on this same condition, so the placeholder
     // binding is never dereferenced (a NULL binding would crash, so we always
     // bind something valid).
-    const bool wantHal = halActive(params) || params.viewMode == SPEAK_VIEW_SCATTER;
-    const bool wantBloom = bloomActive(params);
     const bool wantSoft = softActive(params);
-    const bool wantWeave = weaveActive(params) || caActive(params);   // the last spatial pass (weave and/or CA)
-    // softening and bloom reuse the ARENA sequentially (each pyramid's content
-    // is dead after its normalize), so one arena serves all three.
-    const size_t arenaNeed = (wantHal || wantBloom || wantSoft)
+    const size_t arenaNeed = wantSoft
         ? static_cast<size_t>(halArenaPixels(W, H)) * 3 * sizeof(cl_float) : sizeof(cl_float);
-    const size_t scatNeed = wantHal
-        ? static_cast<size_t>(W) * H * 3 * sizeof(cl_float) : sizeof(cl_float);
-    const size_t bscatNeed = wantBloom
-        ? static_cast<size_t>(W) * H * 3 * sizeof(cl_float) : sizeof(cl_float);
     const size_t sscatNeed = wantSoft
         ? static_cast<size_t>(W) * H * 3 * sizeof(cl_float) : sizeof(cl_float);
-    const size_t preNeed = wantWeave
-        ? static_cast<size_t>(W) * H * 4 * sizeof(cl_float) : sizeof(cl_float);
 
     SpeakRes res;
     s_lock.Lock();
@@ -2120,8 +1364,6 @@ void RunOpenCLSpeak(void* p_CmdQ, int p_Width, int p_Height,
             SpeakCheck(error, "create stats kernel");
             r.kMax = clCreateKernel(program, "SpeakStatsMaxKernel", &error);
             SpeakCheck(error, "create stats-max kernel");
-            r.kExcess = clCreateKernel(program, "SpeakExcessKernel", &error);
-            SpeakCheck(error, "create excess kernel");
             r.kDecimate = clCreateKernel(program, "SpeakDecimateKernel", &error);
             SpeakCheck(error, "create decimate kernel");
             r.kAccum = clCreateKernel(program, "SpeakAccumKernel", &error);
@@ -2130,25 +1372,14 @@ void RunOpenCLSpeak(void* p_CmdQ, int p_Width, int p_Height,
             SpeakCheck(error, "create normalize kernel");
             r.kLook = clCreateKernel(program, "SpeakLookKernel", &error);
             SpeakCheck(error, "create look kernel");
-            r.kBloomMean = clCreateKernel(program, "SpeakBloomMeanKernel", &error);
-            SpeakCheck(error, "create bloom-mean kernel");
-            r.kWeave = clCreateKernel(program, "SpeakWeaveKernel", &error);
-            SpeakCheck(error, "create weave kernel");
-            r.kScopeOverlay = clCreateKernel(program, "SpeakScopeOverlayKernel", &error);
-            SpeakCheck(error, "create scope-overlay kernel");
         }
         if (!r.stats)
             r.stats = clCreateBuffer(clContext, CL_MEM_READ_WRITE,
                                      SPEAK_STATS_UINTS * sizeof(cl_uint), NULL, &error);
-        if (!r.mean) {
-            r.mean = clCreateBuffer(clContext, CL_MEM_READ_WRITE,
-                                    4 * sizeof(cl_float), NULL, &error);
-            SpeakCheck(error, "create mean buffer");
-            // Zero once at birth: the halation normalize reads it under a
-            // veil of 0, and 0 * (uninitialized NaN) would still be NaN.
-            const cl_float fz = 0.0f;
-            clEnqueueFillBuffer(cmdQ, r.mean, &fz, sizeof(cl_float), 0,
-                                4 * sizeof(cl_float), 0, NULL, NULL);
+        if (!r.placeholder) {
+            r.placeholder = clCreateBuffer(clContext, CL_MEM_READ_WRITE,
+                                           4 * sizeof(cl_float), NULL, &error);
+            SpeakCheck(error, "create placeholder buffer");
         }
         if (!r.arena || r.arenaBytes < arenaNeed) {
             if (r.arena) clReleaseMemObject(r.arena);
@@ -2156,29 +1387,11 @@ void RunOpenCLSpeak(void* p_CmdQ, int p_Width, int p_Height,
             SpeakCheck(error, "create arena buffer");
             r.arenaBytes = (error == CL_SUCCESS) ? arenaNeed : 0;
         }
-        if (!r.scat || r.scatBytes < scatNeed) {
-            if (r.scat) clReleaseMemObject(r.scat);
-            r.scat = clCreateBuffer(clContext, CL_MEM_READ_WRITE, scatNeed, NULL, &error);
-            SpeakCheck(error, "create scatter buffer");
-            r.scatBytes = (error == CL_SUCCESS) ? scatNeed : 0;
-        }
-        if (!r.bscat || r.bscatBytes < bscatNeed) {
-            if (r.bscat) clReleaseMemObject(r.bscat);
-            r.bscat = clCreateBuffer(clContext, CL_MEM_READ_WRITE, bscatNeed, NULL, &error);
-            SpeakCheck(error, "create bloom scatter buffer");
-            r.bscatBytes = (error == CL_SUCCESS) ? bscatNeed : 0;
-        }
         if (!r.sscat || r.sscatBytes < sscatNeed) {
             if (r.sscat) clReleaseMemObject(r.sscat);
             r.sscat = clCreateBuffer(clContext, CL_MEM_READ_WRITE, sscatNeed, NULL, &error);
             SpeakCheck(error, "create softening buffer");
             r.sscatBytes = (error == CL_SUCCESS) ? sscatNeed : 0;
-        }
-        if (!r.pre || r.preBytes < preNeed) {
-            if (r.pre) clReleaseMemObject(r.pre);
-            r.pre = clCreateBuffer(clContext, CL_MEM_READ_WRITE, preNeed, NULL, &error);
-            SpeakCheck(error, "create weave pre buffer");
-            r.preBytes = (error == CL_SUCCESS) ? preNeed : 0;
         }
         if (params.stockMode != 0 && !r.stockBufs[p_Stock->id]) {
             r.stockBufs[p_Stock->id] = clCreateBuffer(clContext, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR,
@@ -2189,8 +1402,8 @@ void RunOpenCLSpeak(void* p_CmdQ, int p_Width, int p_Height,
         res = r;
     }
     s_lock.Unlock();
-    // Unread placeholder when no stock is active: `mean` is always allocated.
-    cl_mem stockBind = (params.stockMode != 0) ? res.stockBufs[p_Stock->id] : res.mean;
+    // Unread placeholder when no stock is active.
+    cl_mem stockBind = (params.stockMode != 0) ? res.stockBufs[p_Stock->id] : res.placeholder;
 
     cl_mem src = reinterpret_cast<cl_mem>(const_cast<float*>(p_Src));
     cl_mem dst = reinterpret_cast<cl_mem>(p_Dst);
@@ -2199,110 +1412,21 @@ void RunOpenCLSpeak(void* p_CmdQ, int p_Width, int p_Height,
     const size_t globalF[2] = { static_cast<size_t>((W + 15) / 16) * 16,
                                 static_cast<size_t>((H + 15) / 16) * 16 };
 
-    // ---- the scatter pyramid ----
-    //   excess -> decimate(L=1..nLev-1) -> accum(L=nLev-1..0) -> normalize
-    // Every pass depends on the previous one, and the queue is NOT ours (Resolve
-    // hands it in), so we cannot assume it was created in-order. A barrier costs
-    // nothing on an in-order queue and is what makes an out-of-order one correct.
-    if (wantHal) {
-        const int nLev = halLevelCount(W, H);
-        int c = 0;
-        error  = clSetKernelArg(res.kExcess, c++, sizeof(SpeakParams), &params);
-        error |= clSetKernelArg(res.kExcess, c++, sizeof(int), &W);
-        error |= clSetKernelArg(res.kExcess, c++, sizeof(int), &H);
-        error |= clSetKernelArg(res.kExcess, c++, sizeof(cl_mem), &src);
-        error |= clSetKernelArg(res.kExcess, c++, sizeof(cl_mem), &res.arena);
-        SpeakCheck(error, "set excess args");
-        error = clEnqueueNDRangeKernel(cmdQ, res.kExcess, 2, NULL, globalF, local, 0, NULL, NULL);
-        SpeakCheck(error, "enqueue excess");
-        clEnqueueBarrierWithWaitList(cmdQ, 0, NULL, NULL);
-
-        for (int L = 1; L < nLev; ++L) {
-            int sw, sh, so, dw, dh, doff;
-            halLevelInfo(W, H, L - 1, sw, sh, so);
-            halLevelInfo(W, H, L,     dw, dh, doff);
-            int c2 = 0;
-            error  = clSetKernelArg(res.kDecimate, c2++, sizeof(int), &sw);
-            error |= clSetKernelArg(res.kDecimate, c2++, sizeof(int), &sh);
-            error |= clSetKernelArg(res.kDecimate, c2++, sizeof(int), &so);
-            error |= clSetKernelArg(res.kDecimate, c2++, sizeof(int), &dw);
-            error |= clSetKernelArg(res.kDecimate, c2++, sizeof(int), &dh);
-            error |= clSetKernelArg(res.kDecimate, c2++, sizeof(int), &doff);
-            error |= clSetKernelArg(res.kDecimate, c2++, sizeof(cl_mem), &res.arena);
-            SpeakCheck(error, "set decimate args");
-            const size_t globalL[2] = { static_cast<size_t>((dw + 15) / 16) * 16,
-                                        static_cast<size_t>((dh + 15) / 16) * 16 };
-            error = clEnqueueNDRangeKernel(cmdQ, res.kDecimate, 2, NULL, globalL, local, 0, NULL, NULL);
-            SpeakCheck(error, "enqueue decimate");
-            clEnqueueBarrierWithWaitList(cmdQ, 0, NULL, NULL);
-        }
-
-        // Coarse-to-fine accumulate, in place, one octave at a time — the same
-        // loop buildHalScatter runs, with level L's pixel loop become the grid.
-        // The barrier after each level is REQUIRED, not defensive: level L reads
-        // level L+1, which the previous dispatch wrote. Halation passes its own
-        // fall rates verbatim (isBloom 0), so its arithmetic is bit-identical to
-        // the pre-bloom build.
-        const int isBloom0 = 0;
-        for (int L = nLev - 1; L >= 0; --L) {
-            int lw, lh, off, cw, ch, coff;
-            halLevelInfo(W, H, L,     lw, lh, off);
-            halLevelInfo(W, H, L + 1, cw, ch, coff);
-            int c2 = 0;
-            error  = clSetKernelArg(res.kAccum, c2++, sizeof(SpeakParams), &params);
-            error |= clSetKernelArg(res.kAccum, c2++, sizeof(int), &H);
-            error |= clSetKernelArg(res.kAccum, c2++, sizeof(int), &L);
-            error |= clSetKernelArg(res.kAccum, c2++, sizeof(int), &nLev);
-            error |= clSetKernelArg(res.kAccum, c2++, sizeof(float), &kHostHalCoreFall);
-            error |= clSetKernelArg(res.kAccum, c2++, sizeof(float), &kHostHalSkirtFall);
-            error |= clSetKernelArg(res.kAccum, c2++, sizeof(int), &isBloom0);
-            error |= clSetKernelArg(res.kAccum, c2++, sizeof(int), &lw);
-            error |= clSetKernelArg(res.kAccum, c2++, sizeof(int), &lh);
-            error |= clSetKernelArg(res.kAccum, c2++, sizeof(int), &off);
-            error |= clSetKernelArg(res.kAccum, c2++, sizeof(int), &cw);
-            error |= clSetKernelArg(res.kAccum, c2++, sizeof(int), &ch);
-            error |= clSetKernelArg(res.kAccum, c2++, sizeof(int), &coff);
-            error |= clSetKernelArg(res.kAccum, c2++, sizeof(cl_mem), &res.arena);
-            SpeakCheck(error, "set accum args");
-            const size_t globalL[2] = { static_cast<size_t>((lw + 15) / 16) * 16,
-                                        static_cast<size_t>((lh + 15) / 16) * 16 };
-            error = clEnqueueNDRangeKernel(cmdQ, res.kAccum, 2, NULL, globalL, local, 0, NULL, NULL);
-            SpeakCheck(error, "enqueue accum");
-            clEnqueueBarrierWithWaitList(cmdQ, 0, NULL, NULL);
-        }
-
-        c = 0;
-        error  = clSetKernelArg(res.kNorm, c++, sizeof(SpeakParams), &params);
-        error |= clSetKernelArg(res.kNorm, c++, sizeof(int), &W);
-        error |= clSetKernelArg(res.kNorm, c++, sizeof(int), &H);
-        error |= clSetKernelArg(res.kNorm, c++, sizeof(float), &kHostHalCoreFall);
-        error |= clSetKernelArg(res.kNorm, c++, sizeof(float), &kHostHalSkirtFall);
-        error |= clSetKernelArg(res.kNorm, c++, sizeof(int), &isBloom0);
-        error |= clSetKernelArg(res.kNorm, c++, sizeof(cl_mem), &res.arena);
-        error |= clSetKernelArg(res.kNorm, c++, sizeof(cl_mem), &res.scat);
-        error |= clSetKernelArg(res.kNorm, c++, sizeof(cl_mem), &res.mean);   // veil 0: never used
-        SpeakCheck(error, "set normalize args");
-        error = clEnqueueNDRangeKernel(cmdQ, res.kNorm, 2, NULL, globalF, local, 0, NULL, NULL);
-        SpeakCheck(error, "enqueue normalize");
-        clEnqueueBarrierWithWaitList(cmdQ, 0, NULL, NULL);
-    }
-
-    // ---- softening chain (M3): pre-grain look -> pyramid on the arena ->
-    // normalize. Before bloom (bloom's field is the softened look) and before
-    // the stats pass (the parade measures the softened result).
+    // ---- softening chain (M3): look -> pyramid on the arena -> normalize.
+    // Before the stats pass (the parade measures the softened result). Every
+    // pass depends on the previous one, and the queue is NOT ours (Resolve
+    // hands it in), so we cannot assume it was created in-order. A barrier
+    // costs nothing on an in-order queue and is what makes an out-of-order one
+    // correct.
     if (wantSoft) {
         const int nLev = halLevelCount(W, H);
-        const int stage0 = 0;
         int c = 0;
         error  = clSetKernelArg(res.kLook, c++, sizeof(SpeakParams), &params);
         error |= clSetKernelArg(res.kLook, c++, sizeof(int), &W);
         error |= clSetKernelArg(res.kLook, c++, sizeof(int), &H);
         error |= clSetKernelArg(res.kLook, c++, sizeof(cl_mem), &src);
-        error |= clSetKernelArg(res.kLook, c++, sizeof(cl_mem), &res.scat);
         error |= clSetKernelArg(res.kLook, c++, sizeof(cl_mem), &res.arena);
         error |= clSetKernelArg(res.kLook, c++, sizeof(cl_mem), &stockBind);
-        error |= clSetKernelArg(res.kLook, c++, sizeof(int), &stage0);
-        error |= clSetKernelArg(res.kLook, c++, sizeof(cl_mem), &res.sscat);   // unread at stage 0
         SpeakCheck(error, "set look args (softening)");
         error = clEnqueueNDRangeKernel(cmdQ, res.kLook, 2, NULL, globalF, local, 0, NULL, NULL);
         SpeakCheck(error, "enqueue look (softening)");
@@ -2328,19 +1452,19 @@ void RunOpenCLSpeak(void* p_CmdQ, int p_Width, int p_Height,
             clEnqueueBarrierWithWaitList(cmdQ, 0, NULL, NULL);
         }
 
-        const int isBloom2 = 2;
+        // Coarse-to-fine accumulate, in place, one octave at a time. The
+        // barrier after each level is REQUIRED, not defensive: level L reads
+        // level L+1, which the previous dispatch wrote.
         for (int L = nLev - 1; L >= 0; --L) {
             int lw, lh, off, cw, ch, coff;
             halLevelInfo(W, H, L,     lw, lh, off);
             halLevelInfo(W, H, L + 1, cw, ch, coff);
             int c2 = 0;
-            error  = clSetKernelArg(res.kAccum, c2++, sizeof(SpeakParams), &params);
-            error |= clSetKernelArg(res.kAccum, c2++, sizeof(int), &H);
+            error  = clSetKernelArg(res.kAccum, c2++, sizeof(int), &H);
             error |= clSetKernelArg(res.kAccum, c2++, sizeof(int), &L);
             error |= clSetKernelArg(res.kAccum, c2++, sizeof(int), &nLev);
             error |= clSetKernelArg(res.kAccum, c2++, sizeof(float), &kHostHalCoreFall);
             error |= clSetKernelArg(res.kAccum, c2++, sizeof(float), &kHostSoftSkirtFall);
-            error |= clSetKernelArg(res.kAccum, c2++, sizeof(int), &isBloom2);
             error |= clSetKernelArg(res.kAccum, c2++, sizeof(int), &lw);
             error |= clSetKernelArg(res.kAccum, c2++, sizeof(int), &lh);
             error |= clSetKernelArg(res.kAccum, c2++, sizeof(int), &off);
@@ -2357,127 +1481,20 @@ void RunOpenCLSpeak(void* p_CmdQ, int p_Width, int p_Height,
         }
 
         c = 0;
-        error  = clSetKernelArg(res.kNorm, c++, sizeof(SpeakParams), &params);
-        error |= clSetKernelArg(res.kNorm, c++, sizeof(int), &W);
+        error  = clSetKernelArg(res.kNorm, c++, sizeof(int), &W);
         error |= clSetKernelArg(res.kNorm, c++, sizeof(int), &H);
         error |= clSetKernelArg(res.kNorm, c++, sizeof(float), &kHostHalCoreFall);
         error |= clSetKernelArg(res.kNorm, c++, sizeof(float), &kHostSoftSkirtFall);
-        error |= clSetKernelArg(res.kNorm, c++, sizeof(int), &isBloom2);
         error |= clSetKernelArg(res.kNorm, c++, sizeof(cl_mem), &res.arena);
         error |= clSetKernelArg(res.kNorm, c++, sizeof(cl_mem), &res.sscat);
-        error |= clSetKernelArg(res.kNorm, c++, sizeof(cl_mem), &res.mean);   // no veil: never read
         SpeakCheck(error, "set normalize args (softening)");
         error = clEnqueueNDRangeKernel(cmdQ, res.kNorm, 2, NULL, globalF, local, 0, NULL, NULL);
         SpeakCheck(error, "enqueue normalize (softening)");
         clEnqueueBarrierWithWaitList(cmdQ, 0, NULL, NULL);
     }
 
-    // ---- bloom chain: look field -> pyramid on the arena -> mean -> normalize.
-    // The parade measures bloom, so this must complete BEFORE the stats pass
-    // (the same ordering rule the halation chain established). The arena is
-    // reused: halation's content is dead once its normalize has run.
-    if (wantBloom) {
-        const int nLev = halLevelCount(W, H);
-        int c = 0;
-        error  = clSetKernelArg(res.kLook, c++, sizeof(SpeakParams), &params);
-        error |= clSetKernelArg(res.kLook, c++, sizeof(int), &W);
-        error |= clSetKernelArg(res.kLook, c++, sizeof(int), &H);
-        error |= clSetKernelArg(res.kLook, c++, sizeof(cl_mem), &src);
-        error |= clSetKernelArg(res.kLook, c++, sizeof(cl_mem), &res.scat);
-        error |= clSetKernelArg(res.kLook, c++, sizeof(cl_mem), &res.arena);
-        error |= clSetKernelArg(res.kLook, c++, sizeof(cl_mem), &stockBind);
-        const int stage1 = 1;
-        error |= clSetKernelArg(res.kLook, c++, sizeof(int), &stage1);
-        error |= clSetKernelArg(res.kLook, c++, sizeof(cl_mem), &res.sscat);
-        SpeakCheck(error, "set look args");
-        error = clEnqueueNDRangeKernel(cmdQ, res.kLook, 2, NULL, globalF, local, 0, NULL, NULL);
-        SpeakCheck(error, "enqueue look");
-        clEnqueueBarrierWithWaitList(cmdQ, 0, NULL, NULL);
-
-        for (int L = 1; L < nLev; ++L) {
-            int sw, sh, so, dw, dh, doff;
-            halLevelInfo(W, H, L - 1, sw, sh, so);
-            halLevelInfo(W, H, L,     dw, dh, doff);
-            int c2 = 0;
-            error  = clSetKernelArg(res.kDecimate, c2++, sizeof(int), &sw);
-            error |= clSetKernelArg(res.kDecimate, c2++, sizeof(int), &sh);
-            error |= clSetKernelArg(res.kDecimate, c2++, sizeof(int), &so);
-            error |= clSetKernelArg(res.kDecimate, c2++, sizeof(int), &dw);
-            error |= clSetKernelArg(res.kDecimate, c2++, sizeof(int), &dh);
-            error |= clSetKernelArg(res.kDecimate, c2++, sizeof(int), &doff);
-            error |= clSetKernelArg(res.kDecimate, c2++, sizeof(cl_mem), &res.arena);
-            SpeakCheck(error, "set decimate args (bloom)");
-            const size_t globalL[2] = { static_cast<size_t>((dw + 15) / 16) * 16,
-                                        static_cast<size_t>((dh + 15) / 16) * 16 };
-            error = clEnqueueNDRangeKernel(cmdQ, res.kDecimate, 2, NULL, globalL, local, 0, NULL, NULL);
-            SpeakCheck(error, "enqueue decimate (bloom)");
-            clEnqueueBarrierWithWaitList(cmdQ, 0, NULL, NULL);
-        }
-
-        // The frame mean BEFORE the in-place accumulate overwrites the levels
-        // (ONE work-item, ~96 reads, no atomics anywhere near it).
-        {
-            int cw, ch, coff;
-            halLevelInfo(W, H, nLev - 1, cw, ch, coff);
-            int c2 = 0;
-            error  = clSetKernelArg(res.kBloomMean, c2++, sizeof(int), &cw);
-            error |= clSetKernelArg(res.kBloomMean, c2++, sizeof(int), &ch);
-            error |= clSetKernelArg(res.kBloomMean, c2++, sizeof(int), &coff);
-            error |= clSetKernelArg(res.kBloomMean, c2++, sizeof(cl_mem), &res.arena);
-            error |= clSetKernelArg(res.kBloomMean, c2++, sizeof(cl_mem), &res.mean);
-            SpeakCheck(error, "set bloom-mean args");
-            const size_t one[2] = { 1, 1 };
-            error = clEnqueueNDRangeKernel(cmdQ, res.kBloomMean, 2, NULL, one, NULL, 0, NULL, NULL);
-            SpeakCheck(error, "enqueue bloom-mean");
-            clEnqueueBarrierWithWaitList(cmdQ, 0, NULL, NULL);
-        }
-
-        const int isBloom1 = 1;
-        for (int L = nLev - 1; L >= 0; --L) {
-            int lw, lh, off, cw, ch, coff;
-            halLevelInfo(W, H, L,     lw, lh, off);
-            halLevelInfo(W, H, L + 1, cw, ch, coff);
-            int c2 = 0;
-            error  = clSetKernelArg(res.kAccum, c2++, sizeof(SpeakParams), &params);
-            error |= clSetKernelArg(res.kAccum, c2++, sizeof(int), &H);
-            error |= clSetKernelArg(res.kAccum, c2++, sizeof(int), &L);
-            error |= clSetKernelArg(res.kAccum, c2++, sizeof(int), &nLev);
-            error |= clSetKernelArg(res.kAccum, c2++, sizeof(float), &kHostHalCoreFall);
-            error |= clSetKernelArg(res.kAccum, c2++, sizeof(float), &kHostBloomSkirtFall);
-            error |= clSetKernelArg(res.kAccum, c2++, sizeof(int), &isBloom1);
-            error |= clSetKernelArg(res.kAccum, c2++, sizeof(int), &lw);
-            error |= clSetKernelArg(res.kAccum, c2++, sizeof(int), &lh);
-            error |= clSetKernelArg(res.kAccum, c2++, sizeof(int), &off);
-            error |= clSetKernelArg(res.kAccum, c2++, sizeof(int), &cw);
-            error |= clSetKernelArg(res.kAccum, c2++, sizeof(int), &ch);
-            error |= clSetKernelArg(res.kAccum, c2++, sizeof(int), &coff);
-            error |= clSetKernelArg(res.kAccum, c2++, sizeof(cl_mem), &res.arena);
-            SpeakCheck(error, "set accum args (bloom)");
-            const size_t globalL[2] = { static_cast<size_t>((lw + 15) / 16) * 16,
-                                        static_cast<size_t>((lh + 15) / 16) * 16 };
-            error = clEnqueueNDRangeKernel(cmdQ, res.kAccum, 2, NULL, globalL, local, 0, NULL, NULL);
-            SpeakCheck(error, "enqueue accum (bloom)");
-            clEnqueueBarrierWithWaitList(cmdQ, 0, NULL, NULL);
-        }
-
-        c = 0;
-        error  = clSetKernelArg(res.kNorm, c++, sizeof(SpeakParams), &params);
-        error |= clSetKernelArg(res.kNorm, c++, sizeof(int), &W);
-        error |= clSetKernelArg(res.kNorm, c++, sizeof(int), &H);
-        error |= clSetKernelArg(res.kNorm, c++, sizeof(float), &kHostHalCoreFall);
-        error |= clSetKernelArg(res.kNorm, c++, sizeof(float), &kHostBloomSkirtFall);
-        error |= clSetKernelArg(res.kNorm, c++, sizeof(int), &isBloom1);
-        error |= clSetKernelArg(res.kNorm, c++, sizeof(cl_mem), &res.arena);
-        error |= clSetKernelArg(res.kNorm, c++, sizeof(cl_mem), &res.bscat);
-        error |= clSetKernelArg(res.kNorm, c++, sizeof(cl_mem), &res.mean);
-        SpeakCheck(error, "set normalize args (bloom)");
-        error = clEnqueueNDRangeKernel(cmdQ, res.kNorm, 2, NULL, globalF, local, 0, NULL, NULL);
-        SpeakCheck(error, "enqueue normalize (bloom)");
-        clEnqueueBarrierWithWaitList(cmdQ, 0, NULL, NULL);
-    }
-
     // Zero the stats, then measure the frame only when a scope is showing it.
-    // This runs AFTER the scatter pass because the density parade measures it.
+    // This runs AFTER the softening pass because the density parade measures it.
     const cl_uint zero = 0;
     clEnqueueFillBuffer(cmdQ, res.stats, &zero, sizeof(cl_uint), 0,
                         SPEAK_STATS_UINTS * sizeof(cl_uint), 0, NULL, NULL);
@@ -2488,8 +1505,6 @@ void RunOpenCLSpeak(void* p_CmdQ, int p_Width, int p_Height,
         error |= clSetKernelArg(res.kStats, c++, sizeof(int), &W);
         error |= clSetKernelArg(res.kStats, c++, sizeof(int), &H);
         error |= clSetKernelArg(res.kStats, c++, sizeof(cl_mem), &src);
-        error |= clSetKernelArg(res.kStats, c++, sizeof(cl_mem), &res.scat);
-        error |= clSetKernelArg(res.kStats, c++, sizeof(cl_mem), &res.bscat);
         error |= clSetKernelArg(res.kStats, c++, sizeof(cl_mem), &res.stats);
         error |= clSetKernelArg(res.kStats, c++, sizeof(cl_mem), &stockBind);
         error |= clSetKernelArg(res.kStats, c++, sizeof(cl_mem), &res.sscat);
@@ -2498,10 +1513,7 @@ void RunOpenCLSpeak(void* p_CmdQ, int p_Width, int p_Height,
         // ceil(W/2) sample threads, not floor(W/2): the kernel indexes x = gid*2
         // and the CPU reference loops x = 0,2,..<W, so an odd W needs (W+1)/2
         // columns. With floor(W/2) this fell exactly one sample column short
-        // whenever floor(W/2) landed on a multiple of the 16-wide group — i.e.
-        // W = 1 (mod 32), which includes 1921 and 3841. Scope-only, but it made
-        // the parade and histogram silently miss the frame's last sample column
-        // at those sizes. (Metal's dispatch over-covers and was never affected.)
+        // whenever W = 1 (mod 32), which includes 1921 and 3841.
         const size_t globalH[2] = { static_cast<size_t>(((p_Width  + 1) / 2 + 15) / 16) * 16,
                                     static_cast<size_t>(((p_Height + 1) / 2 + 15) / 16) * 16 };
         error = clEnqueueNDRangeKernel(cmdQ, res.kStats, 2, NULL, globalH, localH, 0, NULL, NULL);
@@ -2515,21 +1527,13 @@ void RunOpenCLSpeak(void* p_CmdQ, int p_Width, int p_Height,
         clEnqueueBarrierWithWaitList(cmdQ, 0, NULL, NULL);
     }
 
-    // When the gate-weave pass is live the main kernel suppresses the scopes;
-    // they are overlaid AFTER the displacement (panel chrome does not weave).
-    const bool weave = wantWeave;
-    const int drawScopes = weave ? 0 : 1;
-
     int c = 0;
     error  = clSetKernelArg(res.k, c++, sizeof(SpeakParams), &params);
     error |= clSetKernelArg(res.k, c++, sizeof(int), &W);
     error |= clSetKernelArg(res.k, c++, sizeof(int), &H);
     error |= clSetKernelArg(res.k, c++, sizeof(cl_mem), &src);
-    error |= clSetKernelArg(res.k, c++, sizeof(cl_mem), &res.scat);
-    error |= clSetKernelArg(res.k, c++, sizeof(cl_mem), &res.bscat);
     error |= clSetKernelArg(res.k, c++, sizeof(cl_mem), &dst);
     error |= clSetKernelArg(res.k, c++, sizeof(cl_mem), &res.stats);
-    error |= clSetKernelArg(res.k, c++, sizeof(int), &drawScopes);
     error |= clSetKernelArg(res.k, c++, sizeof(cl_mem), &stockBind);
     error |= clSetKernelArg(res.k, c++, sizeof(cl_mem), &res.sscat);
     SpeakCheck(error, "set args");
@@ -2538,46 +1542,4 @@ void RunOpenCLSpeak(void* p_CmdQ, int p_Width, int p_Height,
                                static_cast<size_t>((p_Height + 15) / 16) * 16 };
     error = clEnqueueNDRangeKernel(cmdQ, res.k, 2, NULL, global, local, 0, NULL, NULL);
     SpeakCheck(error, "enqueue");
-
-    if (weave) {
-        // The gate displaces the finished picture — grain, bloom and all — as
-        // one rigid sub-pixel move: copy dst aside, resample it back through
-        // Catmull-Rom, then pin the scopes on top (mirrors speakFrame).
-        clEnqueueBarrierWithWaitList(cmdQ, 0, NULL, NULL);
-        error = clEnqueueCopyBuffer(cmdQ, dst, res.pre, 0, 0,
-                                    static_cast<size_t>(W) * H * 4 * sizeof(cl_float),
-                                    0, NULL, NULL);
-        SpeakCheck(error, "copy pre-weave");
-        clEnqueueBarrierWithWaitList(cmdQ, 0, NULL, NULL);
-
-        float wdx, wdy;
-        hostWeaveDisp(params, H, wdx, wdy);
-        const float caK = hostCAScale(W, H, params);
-        int c2 = 0;
-        error  = clSetKernelArg(res.kWeave, c2++, sizeof(int), &W);
-        error |= clSetKernelArg(res.kWeave, c2++, sizeof(int), &H);
-        error |= clSetKernelArg(res.kWeave, c2++, sizeof(float), &wdx);
-        error |= clSetKernelArg(res.kWeave, c2++, sizeof(float), &wdy);
-        error |= clSetKernelArg(res.kWeave, c2++, sizeof(float), &caK);
-        error |= clSetKernelArg(res.kWeave, c2++, sizeof(cl_mem), &res.pre);
-        error |= clSetKernelArg(res.kWeave, c2++, sizeof(cl_mem), &dst);
-        SpeakCheck(error, "set weave args");
-        error = clEnqueueNDRangeKernel(cmdQ, res.kWeave, 2, NULL, global, local, 0, NULL, NULL);
-        SpeakCheck(error, "enqueue weave");
-
-        if (params.scopeHD != 0 || params.scopeDensity != 0 ||
-            params.statusStrip != 0) {
-            clEnqueueBarrierWithWaitList(cmdQ, 0, NULL, NULL);
-            int c3 = 0;
-            error  = clSetKernelArg(res.kScopeOverlay, c3++, sizeof(SpeakParams), &params);
-            error |= clSetKernelArg(res.kScopeOverlay, c3++, sizeof(int), &W);
-            error |= clSetKernelArg(res.kScopeOverlay, c3++, sizeof(int), &H);
-            error |= clSetKernelArg(res.kScopeOverlay, c3++, sizeof(cl_mem), &res.stats);
-            error |= clSetKernelArg(res.kScopeOverlay, c3++, sizeof(cl_mem), &dst);
-            error |= clSetKernelArg(res.kScopeOverlay, c3++, sizeof(cl_mem), &stockBind);
-            SpeakCheck(error, "set scope-overlay args");
-            error = clEnqueueNDRangeKernel(cmdQ, res.kScopeOverlay, 2, NULL, global, local, 0, NULL, NULL);
-            SpeakCheck(error, "enqueue scope overlay");
-        }
-    }
 }

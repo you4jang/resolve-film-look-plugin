@@ -1,9 +1,7 @@
 // Speak — shared parameter block passed from the OFX plugin to the GPU kernels.
 //
-// Speak is the film-reconstruction counterpart to Hush (see OpenNRPlugin.cpp):
-// the LAST node in a grade, where Hush is the first. It lives in the SAME .ofx
-// bundle as a second plugin (org.opennr.Speak) and inherits Hush's cardinal
-// rule verbatim — speak_core.h is the single source of truth, and the two GPU
+// KeeKee Resolver Film Look (based on Speak) — the film colour look, the LAST
+// node in a grade. speak_core.h is the single source of truth, and the two GPU
 // kernels (SpeakMetalKernel.mm, SpeakOpenCLKernel.cpp) are line-by-line ports
 // verified by a parity test (~2e-5 mean).
 //
@@ -75,52 +73,6 @@ typedef struct SpeakProfile
     float splitPivot;     // tonal pivot (stops, rel. 18% gray) for the split
     float splitBalance;   // shadow/highlight weighting knob
 
-    // ---- Halation (Phase 4 — the first spatial module) ----
-    // Scattered light that re-exposes the NEGATIVE, so it is injected as
-    // exposure (additive in scene-linear) ahead of the whole density spine.
-    // See speak_core.h for the physics and for why there is no injection in
-    // the negative->print gap.
-    float halAmount;      // 0 = off (bit-exact identity); scales the re-exposure
-    float halRadius;      // scatter radius as % of FRAME HEIGHT (format-relative)
-    float halThresh;      // scene-linear highlight threshold that feeds the scatter
-
-    // ---- Grain (Phase 4) ----
-    // Film grain is DENSITY noise: the dye clouds ARE the image, so the noise
-    // multiplies light rather than adding to it. Applied in the density domain
-    // of the finished look (print-referred), per RGB dye layer, independent
-    // every frame. See speak_core.h applyGrain for the physics and the gates.
-    float grainAmount;    // 0 = off (bit-exact identity); 1 = the 35mm reference
-    float grainSize;      // grain pitch as % of FRAME HEIGHT (format-relative)
-    float grainRough;     // 0..1: mix in pixel-scale noise (spectrum up); 0 = off
-    float grainSoft;      // 0..1: mix in the band one octave lower (spectrum down); 0 = off
-    float grainColor;     // 0..1: 0 = one shared field (mono), 1 = independent dye layers
-
-    // ---- Bloom / veiling glare (Phase 4, spec 1B.5) ----
-    // Optical glare on the VIEWED image, sited in linear after the print: an
-    // energy-conserving convex mix toward a normalized multi-scale scatter of
-    // the finished look's linear light (a lens transmits — it creates
-    // nothing), plus a veiling floor carried as a frame-MEAN term in the same
-    // normalized mixture, so the black-lift scales with frame luminance
-    // exactly. See speak_core.h for the physics and the gates.
-    float bloomAmount;    // 0 = off (bit-exact identity); the scattered fraction
-    float bloomRadius;    // scatter radius as % of FRAME HEIGHT (format-relative)
-    float bloomVeil;      // veiling floor's share of the scattered light [0..0.9]
-
-    // ---- Vignette (Phase 4) ----
-    // cos^4 natural illumination falloff of the TAKING lens (the published
-    // cosine-fourth law), applied to scene-linear BEFORE the negative — so
-    // corners ride down the H&D toe the way film corners actually do, and
-    // light that never arrived cannot halate. See speak_core.h vignGain.
-    float vignAmount;     // 0 = off (bit-exact identity); mix toward cos^4
-    float vignField;      // half-DIAGONAL field angle, degrees (lens FOV knob)
-
-    // ---- Gate weave (Phase 4) ----
-    // The transport's picture-position noise: a deterministic closed form of
-    // frameIndex (hash-lattice octaves, ~1/f spectrum), resampled sub-pixel
-    // with Catmull-Rom. Same frame in, same frame out — always, everywhere.
-    float weaveAmount;    // 0 = off (bit-exact identity); amplitude, % of height
-    float weaveSpeed;     // temporal scale of the weave pattern (1 = default)
-
     // ---- meta ----
     float systemGamma;    // target overall system gamma (~1.6), for the scope
     int   residualLUT;    // 0 = separable model only, 1 = 3D residual cube on
@@ -159,54 +111,23 @@ typedef struct SpeakProfile
 #define SPEAK_VIEW_RESULT         0
 #define SPEAK_VIEW_SPLIT          1   // input | result
 #define SPEAK_VIEW_INPUT          2
-#define SPEAK_VIEW_SCATTER        3   // the isolated halation scatter field
-#define SPEAK_VIEW_GRAIN          4   // gray + the grain increment, isolated
-#define SPEAK_VIEW_BLOOM          5   // gray + the SIGNED bloom delta, isolated
-#define SPEAK_VIEW_SETUP          6   // the Setup Guide card (v1.0) — the
-                                      // Hush->Speak recipe drawn by the kernel
-
-// matteSource values (v1.0 — replaces the v0.3 grainMatte bool; see §1 of
-// docs/SPEC-1.0.md). The value here is the EFFECTIVE source: the plugin
-// resolves the legacy v0.3 bool into one of these before the kernel runs.
-#define SPEAK_MATTE_OFF           0   // grain uniform, alpha untouched
-#define SPEAK_MATTE_KEY           1   // the Matte clip (blue key wire)
-#define SPEAK_MATTE_ALPHA         2   // the incoming image alpha (in-band)
 
 typedef struct SpeakParams
 {
     int   inputColorSpace; // SPEAK_CS_*
     int   outputMode;      // SPEAK_OUT_*
-    int   grainRef;        // 0 display-referred, 1 scene-referred (Phase 4)
     float strength;        // 0..1 global look mix; 0 = bit-exact identity
-    int   frameIndex;      // for deterministic grain / gate weave (Phase 4)
     int   viewMode;        // SPEAK_VIEW_*
 
     // ---- module enables (each stage's contribution is toggleable) ----
     int   enableTone;      // the density spine (negative -> printer -> print)
     int   enableDye;       // subtractive color (Phase 2)
     int   enableSplit;     // split toning (Phase 3)
-    int   enableOptics;    // M4: the Optics group — vignette + chromatic aberration
-                           // (until M4 it gated every optical module; see the M4
-                           // group enables at the end of this struct)
 
     // ---- scopes (read-only, rendered INTO the image like Hush's) ----
     int   scopeHD;         // live H&D characteristic-curve scope
     int   scopeDensity;    // Status-M density waveform scope
     int   scopeVector;     // subtractive-sat vector field (Phase 2)
-
-    // ---- grain pipeline controls (NOT stock properties, so params-level) ----
-    int   enableGrain;     // the grain stage's own toggle
-    int   matteSource;     // SPEAK_MATTE_* — the EFFECTIVE matte source (v1.0).
-                           // With KEY the plugin packs the key clip into the
-                           // src alpha the kernels read; with ALPHA the source
-                           // buffer's own alpha is the matte (Hush's clean-
-                           // confidence matte: clamp((effN-1)/6), high = cleaned)
-    float grainMatteFloor; // grain amount where the matte is 0 (motion) — the
-                           // real noise is still there, so add less on top
-    int   matteKeyMissing; // 1 = KEY selected but no key wired: the matte reads
-                           // as 0 everywhere (absence means absence — grain sits
-                           // at the Floor; the silent fall-through to incoming
-                           // alpha was v0.3's color-page trap, see SPEC-1.0 §0)
 
     // ---- on-image guidance (v1.0, SPEC-1.0 §2) ----
     // The one-line status strip is drawn by the kernels from TEXT COMPOSED BY
@@ -219,11 +140,6 @@ typedef struct SpeakParams
     int   statusText[28];  // up to 111 chars + NUL, packed 4-per-int
 
     SpeakProfile profile;
-    int   maskExternal;    // consume-on-use: 1 = a matte source is active, so
-                           // Speak is the matte's consumer and the OUTPUT alpha
-                           // is forced opaque (a matte that keeps riding past
-                           // its consumer is what host alpha math feeds on)
-
     // ---- Stock LUT mode (M2): Fixer's two-stage film model, baked by
     // tools/bake into 33^3 tables (speak_core.h "STOCK LUT MODE"). The tables
     // themselves travel in a separate float buffer (SpeakStockTables below);
@@ -237,22 +153,13 @@ typedef struct SpeakParams
     float stockPrintLo;    // print table domain start, log10 exposure (Fixer's print_lo)
     float stockPrintInv;   // 1 / (print_hi - print_lo) (Fixer's print_inv)
 
-    // ---- M3: exposure stage, softening, chromatic aberration, flicker
-    // (speak_core.h "EXPOSURE STAGE", "SOFTENING", "CHROMATIC ABERRATION").
-    // Every one is a bit-exact no-op at 0 and rides the global Strength.
+    // ---- M3: exposure stage and softening (speak_core.h "EXPOSURE STAGE",
+    // "SOFTENING"). Every one is a bit-exact no-op at 0 and rides the global
+    // Strength.
     float exposure;        // stops; scene-linear gain 2^exposure right after decode
     float sceneWhite;      // Highlight Rebuild, stops: display white (1.0) -> 2^sceneWhite
-    float flickerAmount;   // stops, peak of the frame-to-frame exposure wander (Temporal group)
-    float flickerSpeed;    // time scale of the flicker pattern (1 = default)
     float soften;          // 0..1 diffusion mix toward a small blur (Diffusion group)
-    float chromaAb;        // 0..1 lateral colour; 1 = 0.3% of frame height at the corner
-
-    // ---- M4: one enable per UI group (speak_core.h halAmountOf, bloomAmountOf,
-    // softAmountOf, weaveActive, flickerActive). enableOptics above keeps the
-    // Optics group (vignette, chromatic aberration).
-    int   enableHalation;  // Halation group: the scatter that re-exposes the negative
-    int   enableDiffusion; // Diffusion group: bloom + veil, softening
-    int   enableTemporal;  // Temporal group: gate weave, flicker
+    int   enableDiffusion; // Diffusion group: softening
 } SpeakParams;
 
 // stockMode values
@@ -303,41 +210,15 @@ typedef struct SpeakStockTables
 #define SPEAK_STATS_UINTS    (129 + 36864 + 1)
 
 // ---------------------------------------------------------------------------
-// The shared separable scatter pyramid (Phase 4). An energy-normalized pyramid
-// read back at full resolution as a weighted mixture of octave levels. The
-// same machinery runs twice when both optics modules are live: halation
-// builds it on the SCENE-linear highlight excess (pre-curve — the light that
-// re-exposes the negative), bloom on the LOOK's linear output (post-print —
-// the light the viewer's optics scatter). Spec 1B.5's "read the same pyramid
-// twice" could not survive the halation injection-site physics: the two
-// fields live on opposite sides of the tone scale, and an energy-conserving
-// bloom must subtract light in the same domain where it re-adds it. What is
-// shared is the machinery (decimate/accumulate/sample), textually.
-//
-// WHY A PYRAMID, MEASURED (not assumed — this repo builds no architecture
-// without a measurement). Metal, UHD 3840x2160, 3 channels, per frame:
-//     radius   sigma   taps   direct separable   this pyramid
-//      0.5%     19.2    117        45.1 ms          5.0 ms
-//      1.0%     38.4    233        85.2 ms          9.9 ms
-//      2.0%     76.8    463       170.7 ms          6.8 ms
-//      4.09%   157.1    945       333.3 ms          9.5 ms
-// The direct blur is O(radius) and misses real-time at EVERY setting (Hush
-// renders its whole pipeline at 38.7 ms UHD). The pyramid is ~flat in radius.
-// That flatness is the architectural property; it is why the radius control can
-// be a real slider instead of a performance cliff.
-//
-// Levels are 4x4-binomial-decimated ([1,3,3,1]/8 separable, 16 taps), which is
-// mean-preserving, deterministic and needs no atomics — so it is immune to the
-// Apple-OpenCL atomics bug that forces the stats pass to be skipped there.
-// The level count must be governed by MINDIM, never by MAXLEV. The mixture's
-// skirt spans (nLev - L_target) octaves; nLev ~ log2(H/MINDIM) and L_target ~
-// log2(radius% * H / C), so their DIFFERENCE is independent of frame height —
-// which is exactly what makes the halo resolution-independent (G16). A MAXLEV
-// that binds breaks that: at 9 it truncated UHD's skirt to 12.4% missing weight
-// against 6.3% at 1080p and below, i.e. UHD rendered a different halo from the
-// proxy the shot was graded on. MAXLEV is now only a runaway guard.
+// The scatter pyramid the Softening blur reads. An energy-normalized pyramid
+// read back at full resolution as a weighted mixture of octave levels, ~flat
+// in cost against radius (a direct separable blur is O(radius)). Levels are
+// 4x4-binomial-decimated ([1,3,3,1]/8 separable), mean-preserving and
+// deterministic with no atomics. The level count must be governed by MINDIM,
+// never by MAXLEV, so the blur stays resolution-independent; MAXLEV is only a
+// runaway guard.
 #define SPEAK_HAL_MAXLEV     14   // guard only — MINDIM must be what binds
 #define SPEAK_HAL_MINDIM     8    // stop decimating below this level dimension
-#define SPEAK_HAL_SIGMA_MIN  0.05f // sigma floor: halRadius=0 would divide by zero
+#define SPEAK_HAL_SIGMA_MIN  0.05f // sigma floor: a zero radius would divide by zero
 
 #endif // OPENNR_SPEAKPARAMS_H

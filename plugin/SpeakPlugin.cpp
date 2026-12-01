@@ -1,9 +1,10 @@
 // Speak — free film-reconstruction OpenFX plugin for DaVinci Resolve.
 //
-// The film counterpart to Hush: the LAST node in a grade (Hush is the first).
-// Originally registered as a second plugin (org.opennr.Speak) in Hush's .ofx
-// bundle. This fork ships it alone as com.keekee.ResolverFilmLook with three
-// backends (CPU, Metal, OpenCL) under the same parity discipline.
+// The LAST node in a grade. Originally registered as a second plugin
+// (org.opennr.Speak) in Hush's .ofx bundle. This fork ships it alone as
+// com.keekee.ResolverFilmLook with three backends (CPU, Metal, OpenCL) under
+// the same parity discipline, trimmed to the modern film look (colour, tone,
+// softening — no grain, halation or other vintage artefacts).
 //
 // Phase 1 ships the density spine (color-managed Log-Exposure Spine + closed-
 // form negative->printer->print H&D tone scale) and the live H&D curve scope.
@@ -41,27 +42,22 @@
     "Color Management delivers; or the camera's own log: ARRI LogC3 / LogC4, Sony " \
     "S-Log3, Apple Log, Blackmagic Film Gen 5). Pick a Look preset to start, then " \
     "trim.\n\n" \
-    "It models the photochemical chain: a Hurter-Driffield negative and print " \
-    "tone scale with printer-light timing (Stock Family presets), subtractive dye " \
-    "colour and split toning, optical halation / bloom / veil / vignette, " \
-    "density-domain grain with Roughness / Softness shaping (Film Gauge presets " \
-    "set grain amount, grain size and halation radius together), " \
-    "a deterministic gate weave, Exposure, Highlight Rebuild for Rec.709 sources, " \
-    "Softening, Chromatic Aberration and Flicker. Film Stock switches the tone stage to baked "\
-    "two-stage tables for 12 reference stocks (negative with push/pull, printer "\
-    "lights, print), from AllastorV/Fixer's datasheet-based spectral model "\
-    "(Apache 2.0); these are approximate emulations, not supplied or endorsed by "\
+    "The modern film look: the colour and tone of a current motion-picture stock, " \
+    "cleanly scanned — no grain, halation or other vintage artefacts. It models the " \
+    "photochemical chain: a Hurter-Driffield negative and print tone scale with " \
+    "printer-light timing (Stock Family presets), subtractive dye colour and split " \
+    "toning, Exposure, Highlight Rebuild for Rec.709 sources and a light Softening. " \
+    "Film Stock switches the tone stage to baked " \
+    "two-stage tables for 12 reference stocks (negative with push/pull, printer " \
+    "lights, print), from AllastorV/Fixer's datasheet-based spectral model " \
+    "(Apache 2.0); these are approximate emulations, not supplied or endorsed by " \
     "Kodak, Fujifilm or Ilford. Every claim is shown on screen — the H&D and " \
-    "density scopes, the isolated Grain / Halation / Bloom views, and an optional " \
-    "status strip that says what the grain matte is doing right now.\n\n" \
-    "For the Hush handoff: set Matte Source to Key input and wire Hush's blue key " \
-    "output into this node's key input — grain lands exactly where Hush cleaned. " \
-    "See View -> Setup Guide.\n\n" \
+    "density scopes and an optional status strip of the active stages.\n\n" \
     "Based on Speak (MIT) by OpenNR contributors. Not affiliated with any film " \
     "manufacturer. MIT-licensed, free."
 #define kSpeakIdentifier "com.keekee.ResolverFilmLook"
 #define kSpeakVersionMajor 0
-#define kSpeakVersionMinor 1
+#define kSpeakVersionMinor 2
 
 #define kSupportsTiles false
 #define kSupportsMultiResolution false
@@ -117,14 +113,7 @@ public:
     explicit SpeakProcessor(OFX::ImageEffect& p_Instance) : OFX::ImageProcessor(p_Instance) {}
 
     void setSrcImg(OFX::Image* p_Img) { _srcImg = p_Img; }
-    // v0.3: when the external matte is wired, the kernels read this contiguous
-    // copy (src RGB with the mask value packed into alpha) instead of the raw
-    // source buffer — so the matte reaches the SAME src[3] path the kernels
-    // already key grain on, with no kernel change.
-    void setSrcOverride(const float* p_Buf) { _srcOverride = p_Buf; }
-    const float* srcData() const {
-        return _srcOverride ? _srcOverride : static_cast<const float*>(_srcImg->getPixelData());
-    }
+    const float* srcData() const { return static_cast<const float*>(_srcImg->getPixelData()); }
     void setParams(const SpeakParams& p) { _params = p; }
     void setStock(const SpeakStockTables& t) { _stock = t; }
 
@@ -150,7 +139,6 @@ public:
 
 private:
     OFX::Image* _srcImg = nullptr;
-    const float* _srcOverride = nullptr;
     SpeakParams _params = {};
     SpeakStockTables _stock = { nullptr, 0, -1 };
 };
@@ -166,7 +154,6 @@ public:
     {
         m_DstClip = fetchClip(kOfxImageEffectOutputClipName);
         m_SrcClip = fetchClip(kOfxImageEffectSimpleSourceClipName);
-        m_MaskClip = fetchClip("Matte");   // v0.3: the blue KEY input, optional
 
         m_InputCS       = fetchChoiceParam("inputColorSpace");
         m_OutputMode    = fetchChoiceParam("outputMode");
@@ -175,7 +162,6 @@ public:
         m_StockPreset   = fetchChoiceParam("stockPreset");
         m_FilmStock     = fetchChoiceParam("filmStock");
         m_PushPull      = fetchDoubleParam("pushPull");
-        m_FormatPreset  = fetchChoiceParam("formatPreset");
         m_EnableTone    = fetchBooleanParam("enableTone");
         m_Strength      = fetchDoubleParam("strength");
         m_Contrast      = fetchDoubleParam("contrast");
@@ -198,39 +184,14 @@ public:
         m_SplitHighB    = fetchDoubleParam("splitHighB");
         m_SplitPivot    = fetchDoubleParam("splitPivot");
         m_SplitBalance  = fetchDoubleParam("splitBalance");
-        m_EnableOptics  = fetchBooleanParam("enableOptics");
-        m_HalAmount     = fetchDoubleParam("halAmount");
-        m_HalRadius     = fetchDoubleParam("halRadius");
-        m_HalThresh     = fetchDoubleParam("halThresh");
-        m_BloomAmount   = fetchDoubleParam("bloomAmount");
-        m_BloomRadius   = fetchDoubleParam("bloomRadius");
-        m_BloomVeil     = fetchDoubleParam("bloomVeil");
         m_Soften        = fetchDoubleParam("soften");
-        m_VignAmount    = fetchDoubleParam("vignAmount");
-        m_VignField     = fetchDoubleParam("vignField");
-        m_ChromaAb      = fetchDoubleParam("chromaAb");
-        m_WeaveAmount   = fetchDoubleParam("weaveAmount");
-        m_WeaveSpeed    = fetchDoubleParam("weaveSpeed");
-        m_FlickerAmount = fetchDoubleParam("flickerAmount");
-        m_FlickerSpeed  = fetchDoubleParam("flickerSpeed");
-        m_EnableGrain   = fetchBooleanParam("enableGrain");
-        m_GrainAmount   = fetchDoubleParam("grainAmount");
-        m_GrainSize     = fetchDoubleParam("grainSize");
-        m_GrainRough    = fetchDoubleParam("grainRough");
-        m_GrainSoft     = fetchDoubleParam("grainSoft");
-        m_GrainColor    = fetchDoubleParam("grainColor");
-        m_MatteSource   = fetchChoiceParam("matteSource");
-        m_GrainMatte    = fetchBooleanParam("grainMatte");   // v0.3 legacy, secret
-        m_GrainMatteFloor = fetchDoubleParam("grainMatteFloor");
         m_ViewMode      = fetchChoiceParam("viewMode");
         m_ScopeHD       = fetchBooleanParam("scopeHD");
         m_ScopeDensity  = fetchBooleanParam("scopeDensity");
         m_StatusStrip   = fetchBooleanParam("statusStrip");
-        // M4: the Look preset and the per-group enables
+        // M4: the Look preset and the Diffusion group's enable
         m_LookPreset      = fetchChoiceParam("lookPreset");
-        m_EnableHalation  = fetchBooleanParam("enableHalation");
         m_EnableDiffusion = fetchBooleanParam("enableDiffusion");
-        m_EnableTemporal  = fetchBooleanParam("enableTemporal");
         // Every look control, in speaklook::kFields order: read through it
         // (gatherParams) and written through it (the Look applier).
         for (int i = 0; i < speaklook::kFieldCount; ++i) {
@@ -262,29 +223,18 @@ public:
         if (vm != 0) return false;
         if (om != SPEAK_OUT_WORKING) return false;        // bake always transforms
         if (m_ScopeHD->getValueAtTime(t) || m_ScopeDensity->getValueAtTime(t)) return false;  // scopes must still draw
-        // Consume-on-use is a render effect: an active matte source forces the
-        // OUTPUT alpha opaque, so the host must not skip the render (v0.3 let
-        // it — the matte kept riding whenever every stage happened to be off).
         // The status strip rides these same triggers rather than adding one:
         // when the node is bit-exact identity there is nothing to report, and
-        // "identity at default" stays a true claim.
-        if (effectiveMatteSource(t) != SPEAK_MATTE_OFF) return false;
-        // Every stage's own activity test (speak_core.h), on the SAME params
-        // the render would get — so the host skips the render exactly when
-        // every stage is a no-op. Halation rides the tone / stock stage (it
-        // re-exposes the negative), so the tone test covers it.
+        // "identity at default" stays a true claim. Every stage's own activity
+        // test (speak_core.h), on the SAME params the render would get — so the
+        // host skips the render exactly when every stage is a no-op.
         if (lookActive(gatherParams(t))) return false;
         p_IdentityClip = m_SrcClip; p_IdentityTime = t; return true;
     }
 
     virtual void changedParam(const OFX::InstanceChangedArgs& /*p_Args*/, const std::string& p_ParamName)
     {
-        // Migration completes the moment the user answers the question the
-        // choice asks: an explicit Matte Source retires the v0.3 bool, so the
-        // legacy auto-resolution can never fight an explicit setting.
-        if (p_ParamName == "matteSource" && m_GrainMatte->getValue())
-            m_GrainMatte->setValue(false);
-        // Look preset (M4): an applier like Film Gauge — it writes every look
+        // Look preset (M4): an applier — it writes every look
         // control from speak_looks.h (WYSIWYG: the sliders show what it did and
         // stay yours to trim). Highlight Rebuild follows the node's Input Color
         // Space (2.5 for Rec.709, 0 for scene-referred inputs); Reset (neutral)
@@ -310,48 +260,12 @@ public:
             m_PrintShoulder->setValue(sh);
             m_Toe->setValue(toe);
         }
-        // Film Gauge preset: six frames — writes Grain, Grain Size, Grain
-        // Roughness (and Softness 0) and Halation Radius together (M1,
-        // extending SPEC-1.0 §3). An applier, not a state: it sets the
-        // sliders and leaves them yours. It never touches Enable Grain /
-        // Enable Halation, nor Grain Colour (a look choice, not a gauge one).
-        if (p_ParamName == "formatPreset") {
-            int fp = 0; m_FormatPreset->getValue(fp);
-            if (fp != SPEAK_FMT_LEAVE) {
-                float gs = 0.0f, hr = 0.0f, ga = 0.0f, gr = 0.0f;
-                speakcore::formatDefaults(fp, gs, hr, ga, gr);
-                m_GrainSize->setValue(gs);
-                m_HalRadius->setValue(hr);
-                m_GrainAmount->setValue(ga);
-                m_GrainRough->setValue(gr);
-                m_GrainSoft->setValue(0.0);
-            }
-        }
         if (p_ParamName == "enableTone" || p_ParamName == "enableDye" ||
-            p_ParamName == "enableSplit" || p_ParamName == "enableHalation" ||
-            p_ParamName == "enableDiffusion" || p_ParamName == "enableOptics" ||
-            p_ParamName == "enableTemporal" || p_ParamName == "enableGrain" ||
-            p_ParamName == "matteSource" || p_ParamName == "filmStock" ||
-            p_ParamName == "lookPreset") updateEnabledness();
+            p_ParamName == "enableSplit" || p_ParamName == "enableDiffusion" ||
+            p_ParamName == "filmStock" || p_ParamName == "lookPreset") updateEnabledness();
     }
 
 private:
-    // The EFFECTIVE matte source (SPEC-1.0 §1). New projects: the explicit
-    // choice, verbatim. Old projects (v0.3's grainMatte bool still set,
-    // choice untouched at Off): resolve exactly as v0.3 rendered — key wired
-    // means the key drives, otherwise the incoming alpha does — so loading a
-    // v0.3 project cannot change a single pixel. The status strip says the
-    // resolution out loud; the first explicit choice retires the bool.
-    int effectiveMatteSource(double t)
-    {
-        int ms = 0;
-        m_MatteSource->getValueAtTime(t, ms);
-        if (ms != SPEAK_MATTE_OFF) return ms;
-        if (m_GrainMatte->getValueAtTime(t))
-            return (m_MaskClip && m_MaskClip->isConnected()) ? SPEAK_MATTE_KEY
-                                                             : SPEAK_MATTE_ALPHA;
-        return SPEAK_MATTE_OFF;
-    }
     void updateEnabledness()
     {
         // Film Stock (M2): Parametric keeps every M1 rule below; a stock
@@ -364,11 +278,9 @@ private:
         const int kind = lut ? speakstock::kStocks[fs - 1].kind : speakstock::kKindNegative;
         const bool on = lut || m_EnableTone->getValue();
         const bool spine = !lut && m_EnableTone->getValue();
-        // Strength is the global look mix and the NEW optics (bloom, vignette,
-        // weave) ride it even with Film Tone off — greying it under tone-off
-        // would strand controls that genuinely respond to it (review finding).
-        // M3: Exposure and Highlight Rebuild ride Strength too and work with
-        // every stage off, so Strength always has something to mix.
+        // Strength is the global look mix. Softening, Exposure and Highlight
+        // Rebuild ride it and work with every stage off, so Strength always has
+        // something to mix.
         m_Strength->setEnabled(true);
         m_EnableTone->setEnabled(!lut);
         m_StockPreset->setEnabled(spine);
@@ -390,36 +302,8 @@ private:
         m_SplitShadowR->setEnabled(sp); m_SplitShadowG->setEnabled(sp); m_SplitShadowB->setEnabled(sp);
         m_SplitHighR->setEnabled(sp); m_SplitHighG->setEnabled(sp); m_SplitHighB->setEnabled(sp);
         m_SplitPivot->setEnabled(sp); m_SplitBalance->setEnabled(sp);
-        // Halation needs BOTH its own group and a negative: it re-exposes the
-        // NEGATIVE, so with Film Tone off and no Film Stock there is none and
-        // the controls would do literally nothing (worse — injecting scatter
-        // into linear with no curve downstream is exactly the end-chain overlay
-        // the control arm rejected). Greyed rather than silently inert; the
-        // group hint says why. Gated on the ENABLE toggles only, never on
-        // Strength's value, like every other group.
-        // M4: one enable per group. Diffusion (bloom, softening), Optics
-        // (vignette, chromatic aberration) and Temporal (gate weave, flicker)
-        // act on any look, so they follow their own enable alone.
-        const bool hal = m_EnableHalation->getValue() && on;
-        m_HalAmount->setEnabled(hal); m_HalRadius->setEnabled(hal); m_HalThresh->setEnabled(hal);
-        const bool dif = m_EnableDiffusion->getValue();
-        m_BloomAmount->setEnabled(dif); m_BloomRadius->setEnabled(dif);
-        m_BloomVeil->setEnabled(dif); m_Soften->setEnabled(dif);
-        const bool opt = m_EnableOptics->getValue();
-        m_VignAmount->setEnabled(opt); m_VignField->setEnabled(opt); m_ChromaAb->setEnabled(opt);
-        const bool tmp = m_EnableTemporal->getValue();
-        m_WeaveAmount->setEnabled(tmp); m_WeaveSpeed->setEnabled(tmp);
-        m_FlickerAmount->setEnabled(tmp); m_FlickerSpeed->setEnabled(tmp);
-        // Grain is standalone (no spine required): gated on its own enable only,
-        // and the matte floor additionally on a matte source being active
-        // (explicit or v0.3-legacy — the floor is live either way).
-        const bool gr = m_EnableGrain->getValue();
-        int ms = 0; m_MatteSource->getValue(ms);
-        m_GrainAmount->setEnabled(gr); m_GrainSize->setEnabled(gr);
-        m_GrainRough->setEnabled(gr); m_GrainSoft->setEnabled(gr);
-        m_GrainColor->setEnabled(gr);
-        m_MatteSource->setEnabled(gr);
-        m_GrainMatteFloor->setEnabled(gr && (ms != SPEAK_MATTE_OFF || m_GrainMatte->getValue()));
+        // Diffusion (softening) acts on any look, so it follows its own enable.
+        m_Soften->setEnabled(m_EnableDiffusion->getValue());
     }
 
     // The look controls at time t, through the speaklook::kFields table.
@@ -442,8 +326,7 @@ private:
     }
 
     // The Look applier's write, in kFields order (Stock Family before the
-    // handles it rewrites; Film Gauge set to "leave as set" so its own
-    // applier does not overwrite the preset's grain).
+    // handles it rewrites).
     void writeLook(const speaklook::LookValues& v)
     {
         for (int i = 0; i < speaklook::kFieldCount; ++i) {
@@ -467,8 +350,7 @@ private:
         return toneOn
             || ((p.enableDye != 0) && speakcore::dyeActive(pf))
             || ((p.enableSplit != 0) && speakcore::splitActive(pf))
-            || speakcore::grainActive(p) || speakcore::bloomActive(p) || speakcore::softActive(p)
-            || speakcore::vignActive(p) || speakcore::weaveActive(p) || speakcore::caActive(p)
+            || speakcore::softActive(p)
             || speakcore::exposureActive(p);
     }
 
@@ -481,8 +363,6 @@ private:
         m_ViewMode->getValueAtTime(t, vm);
         p.inputColorSpace = cs;
         p.outputMode      = om;
-        p.grainRef        = 0;
-        p.frameIndex      = static_cast<int>(std::floor(t + 0.5));
         p.viewMode        = vm;
         // The look itself: one mapping (speak_looks.h toParams), shared with
         // the preset gate so a preset renders here as it does in test_looks.
@@ -490,12 +370,8 @@ private:
         p.scopeHD         = m_ScopeHD->getValueAtTime(t) ? 1 : 0;
         p.scopeDensity    = m_ScopeDensity->getValueAtTime(t) ? 1 : 0;
         p.scopeVector     = 0;
-        // matteSource / matteKeyMissing / the status strip are resolved in
-        // setupAndProcess — they need the clip connection state and the frame.
-        p.matteSource     = SPEAK_MATTE_OFF;
-        p.matteKeyMissing = 0;
+        // The status strip's text is composed in setupAndProcess.
         p.statusStrip     = m_StatusStrip->getValueAtTime(t) ? 1 : 0;
-        p.grainMatteFloor = static_cast<float>(m_GrainMatteFloor->getValueAtTime(t));
         return p;
     }
 
@@ -533,104 +409,37 @@ private:
         }
         if (m_StockMessage) { clearPersistentMessage(); m_StockMessage = false; }
 
-        // The matte source, resolved (SPEC-1.0 §1). KEY packs the mask clip
-        // into a contiguous src copy's ALPHA — the exact channel the kernels
-        // key grain on — so the grain code has ONE path. A selected-but-
-        // unwired key sets matteKeyMissing: the matte reads as 0 (absence
-        // means absence, grain at the Floor) instead of v0.3's silent slide
-        // onto the incoming alpha, which on the color page is opaque and blew
-        // grain to full strength everywhere.
-        const int eff = effectiveMatteSource(t);
-        const bool keyConnected = m_MaskClip && m_MaskClip->isConnected();
-        params.matteSource     = eff;
-        params.matteKeyMissing = (eff == SPEAK_MATTE_KEY && !keyConnected) ? 1 : 0;
-        std::unique_ptr<OFX::Image> mask;
-        std::vector<float> srcCopy;
-        if (eff == SPEAK_MATTE_KEY && keyConnected) {
-            mask.reset(m_MaskClip->fetchImage(t));
-            if (mask) srcCopy = packSrcWithMask(src.get(), mask.get(), p_Args.renderWindow);
-        }
-        const bool injected = !srcCopy.empty();
-        if (eff == SPEAK_MATTE_KEY && keyConnected && !injected)
-            params.matteKeyMissing = 1;   // key clip yielded no image: absence
-        // consume-on-use: whenever a matte source is active — key wire OR
-        // incoming alpha — Speak is the matte's consumer, and its output
-        // alpha goes opaque. A matte that keeps riding after its consumer is
-        // what host alpha math (unpremults, mixes) feeds on.
-        params.maskExternal = (eff != SPEAK_MATTE_OFF) ? 1 : 0;
-
         // The status strip's text (SPEC-1.0 §2), composed HERE — the kernels
-        // rasterize, they never decide. The matte mean is measured on a
-        // stride-8 grid: cheap, and plenty for a two-decimal readout.
-        if (params.statusStrip) {
-            const float mean =
-                (eff == SPEAK_MATTE_KEY && injected) ? meanAlphaStride(srcCopy.data(), p_Args.renderWindow)
-              : (eff == SPEAK_MATTE_ALPHA)           ? meanSrcAlphaStride(src.get())
-              : 0.0f;
-            const bool legacy = m_GrainMatte->getValueAtTime(t);
-            speakcore::packStatusText(params,
-                composeStatus(params, eff, keyConnected, legacy, mean).c_str());
-        }
+        // rasterize, they never decide.
+        if (params.statusStrip)
+            speakcore::packStatusText(params, composeStatus(params).c_str());
 
         const bool gpu = p_Args.isEnabledMetalRender || p_Args.isEnabledOpenCLRender;
         if (gpu) {
             SpeakProcessor proc(*this);
             proc.setDstImg(dst.get());
             proc.setSrcImg(src.get());
-            if (injected) proc.setSrcOverride(srcCopy.data());
             proc.setGPURenderArgs(p_Args);
             proc.setRenderWindow(p_Args.renderWindow);
             proc.setParams(params);
             proc.setStock(stock);
             proc.process();
         } else {
-            renderCPU(src.get(), dst.get(), params, stock.data, injected ? srcCopy.data() : nullptr);
+            renderCPU(src.get(), dst.get(), params, stock.data);
         }
     }
 
-    // Stride-8 mean of the packed buffer's alpha (the active matte). A status
-    // readout, not a measurement pass: two decimals is its whole job.
-    static float meanAlphaStride(const float* buf, const OfxRectI& win)
-    {
-        const int W = win.x2 - win.x1, H = win.y2 - win.y1;
-        double sum = 0.0; long n = 0;
-        for (int y = 0; y < H; y += 8)
-            for (int x = 0; x < W; x += 8) {
-                sum += buf[(static_cast<size_t>(y) * W + x) * 4 + 3]; ++n;
-            }
-        return n > 0 ? static_cast<float>(sum / n) : 0.0f;
-    }
-
-    static float meanSrcAlphaStride(OFX::Image* src)
-    {
-        const OfxRectI b = src->getBounds();
-        double sum = 0.0; long n = 0;
-        for (int y = b.y1; y < b.y2; y += 8)
-            for (int x = b.x1; x < b.x2; x += 8) {
-                const float* s = static_cast<float*>(src->getPixelAddress(x, y));
-                if (s) { sum += s[3]; ++n; }
-            }
-        return n > 0 ? static_cast<float>(sum / n) : 0.0f;
-    }
-
-    // The status line: active stages + matte source + its LIVE state. This
-    // strip is as much the §0 fix as the choice param is — the silent state
-    // (what drives grain, right now) becomes a stated one. Codes: \x01 check,
-    // \x02 middot, \x03 emdash, \x04 arrow (see the font in speak_core.h).
-    static std::string composeStatus(const SpeakParams& p, int eff,
-                                     bool keyConnected, bool legacy, float mean)
+    // The status line: the active stages. Codes: \x02 middot (see the font in
+    // speak_core.h).
+    static std::string composeStatus(const SpeakParams& p)
     {
         const SpeakProfile& pf = p.profile;
         const bool toneOn  = p.enableTone != 0 && p.strength > 0.0f && p.stockMode == 0;
         const bool stockOn = speakcore::stockActive(p);
         const bool dyeOn   = p.enableDye != 0 && speakcore::dyeActive(pf);
         const bool splitOn = p.enableSplit != 0 && speakcore::splitActive(pf);
-        const bool grainOn = speakcore::grainActive(p);
         const bool sOn     = p.strength > 0.0f;
-        const bool halOn   = p.enableHalation != 0 && (toneOn || stockOn) && pf.halAmount > 0.0f;
-        const bool difOn   = p.enableDiffusion != 0 && sOn && (pf.bloomAmount > 0.0f || p.soften > 0.0f);
-        const bool optOn   = p.enableOptics != 0 && sOn && (pf.vignAmount > 0.0f || p.chromaAb > 0.0f);
-        const bool tmpOn   = p.enableTemporal != 0 && sOn && (pf.weaveAmount > 0.0f || p.flickerAmount > 0.0f);
+        const bool difOn   = p.enableDiffusion != 0 && sOn && p.soften > 0.0f;
         const bool expOn   = sOn && (p.exposure != 0.0f || p.sceneWhite > 0.0f);
         // The numbers are the inspector groups (M4 layout); kept short so the
         // whole line fits the strip's 111 characters.
@@ -640,91 +449,29 @@ private:
         if (stockOn) s += "3\x02stock ";
         if (dyeOn)   s += "4\x02" "dye ";
         if (splitOn) s += "4\x02split ";
-        if (halOn)   s += "5\x02halation ";
-        if (grainOn) s += "6\x02grain ";
-        if (difOn)   s += "7\x02" "diffuse ";
-        if (optOn)   s += "8\x02optics ";
-        if (tmpOn)   s += "9\x02temporal ";
-        if (s.empty()) s = "no active stages ";
-        s += "| matte: ";
-        char buf[48];
-        if (eff == SPEAK_MATTE_OFF) {
-            s += grainOn ? "off \x03 grain uniform" : "off";
-        } else {
-            if (legacy) s += "v0.3 auto\x04";
-            if (eff == SPEAK_MATTE_KEY) {
-                if (!keyConnected) {
-                    s += "key not connected \x03 grain at floor";
-                } else {
-                    snprintf(buf, sizeof(buf), "key \x01 mean %.2f", mean);
-                    s += buf;
-                }
-            } else {
-                if (mean > 0.999f) {
-                    s += "incoming alpha is opaque \x03 is Hush's export on?";
-                } else {
-                    snprintf(buf, sizeof(buf), "incoming alpha, mean %.2f", mean);
-                    s += buf;
-                }
-            }
-            if (!grainOn) s += " (grain off)";
-        }
+        if (difOn)   s += "5\x02" "diffuse ";
+        if (s.empty()) s = "no active stages";
         return s;
     }
-
-    // Pack src RGB + the mask's matte (max of luma and alpha, robust to whether
-    // Resolve delivers the key in RGB or in alpha) into a contiguous RGBA buffer
-    // laid out exactly like renderCPU's, indexed from the render window origin.
-    std::vector<float> packSrcWithMask(OFX::Image* src, OFX::Image* mask,
-                                       const OfxRectI& win)
-    {
-        const int W = win.x2 - win.x1, H = win.y2 - win.y1;
-        std::vector<float> buf(static_cast<size_t>(W) * H * 4, 0.0f);
-        const bool maskRGBA = mask->getPixelComponents() == OFX::ePixelComponentRGBA;
-        for (int y = 0; y < H; ++y)
-            for (int x = 0; x < W; ++x) {
-                const float* s = static_cast<float*>(src->getPixelAddress(win.x1 + x, win.y1 + y));
-                float* d = &buf[(static_cast<size_t>(y) * W + x) * 4];
-                if (s) { d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; }
-                float m = 0.0f;
-                const float* mp = static_cast<float*>(mask->getPixelAddress(win.x1 + x, win.y1 + y));
-                if (mp) {
-                    if (maskRGBA) {
-                        const float luma = 0.2126f * mp[0] + 0.7152f * mp[1] + 0.0722f * mp[2];
-                        m = std::max(luma, mp[3]);
-                    } else {
-                        m = mp[0];
-                    }
-                }
-                d[3] = m < 0.0f ? 0.0f : (m > 1.0f ? 1.0f : m);
-            }
-        return buf;
-    }
-
 
     // CPU reference path — packs to a contiguous frame (fetchImage buffers may
     // have padded rowBytes) and runs the SAME whole-frame entry point the tests
     // and the GPU ports are verified against, so the scope's measurement pass
     // is never duplicated. The GPU paths take Resolve's contiguous buffers.
     void renderCPU(OFX::Image* src, OFX::Image* dst, const SpeakParams& params,
-                   const float* stockLut, const float* srcOverride = nullptr)
+                   const float* stockLut)
     {
         const OfxRectI b = src->getBounds();
         const int W = b.x2 - b.x1, H = b.y2 - b.y1;
         if (W <= 0 || H <= 0) return;
         std::vector<float> in(static_cast<size_t>(W) * H * 4, 0.0f), out(static_cast<size_t>(W) * H * 4, 0.0f);
-        if (srcOverride) {
-            // the packed src (RGB + mask matte in alpha) is already contiguous
-            std::memcpy(in.data(), srcOverride, in.size() * sizeof(float));
-        } else {
-            for (int y = 0; y < H; ++y)
-                for (int x = 0; x < W; ++x) {
-                    const float* s = static_cast<float*>(src->getPixelAddress(b.x1 + x, b.y1 + y));
-                    if (!s) continue;
-                    float* d = &in[(static_cast<size_t>(y) * W + x) * 4];
-                    d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; d[3] = s[3];
-                }
-        }
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x) {
+                const float* s = static_cast<float*>(src->getPixelAddress(b.x1 + x, b.y1 + y));
+                if (!s) continue;
+                float* d = &in[(static_cast<size_t>(y) * W + x) * 4];
+                d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; d[3] = s[3];
+            }
         speakcore::speakFrame(in.data(), W, H, params, out.data(), stockLut);
         for (int y = 0; y < H; ++y)
             for (int x = 0; x < W; ++x) {
@@ -737,14 +484,12 @@ private:
 
     OFX::Clip* m_DstClip;
     OFX::Clip* m_SrcClip;
-    OFX::Clip* m_MaskClip = nullptr;
     OFX::ChoiceParam*  m_InputCS;
     OFX::ChoiceParam*  m_OutputMode;
     OFX::ChoiceParam*  m_StockPreset;
     OFX::ChoiceParam*  m_FilmStock;
     OFX::DoubleParam*  m_PushPull;
     bool               m_StockMessage = false;   // a load-failure message is showing
-    OFX::ChoiceParam*  m_FormatPreset;
     OFX::BooleanParam* m_EnableTone;
     OFX::DoubleParam*  m_Strength;
     OFX::DoubleParam*  m_Contrast;
@@ -767,40 +512,15 @@ private:
     OFX::DoubleParam*  m_SplitHighB;
     OFX::DoubleParam*  m_SplitPivot;
     OFX::DoubleParam*  m_SplitBalance;
-    OFX::BooleanParam* m_EnableOptics;
-    OFX::DoubleParam*  m_HalAmount;
-    OFX::DoubleParam*  m_HalRadius;
-    OFX::DoubleParam*  m_HalThresh;
-    OFX::DoubleParam*  m_BloomAmount;
-    OFX::DoubleParam*  m_BloomRadius;
-    OFX::DoubleParam*  m_BloomVeil;
-    OFX::DoubleParam*  m_VignAmount;
-    OFX::DoubleParam*  m_VignField;
-    OFX::DoubleParam*  m_WeaveAmount;
-    OFX::DoubleParam*  m_WeaveSpeed;
     OFX::DoubleParam*  m_Exposure;          // M3
     OFX::DoubleParam*  m_HighlightRebuild;  // M3 (SpeakParams.sceneWhite)
-    OFX::DoubleParam*  m_FlickerAmount;     // M3
-    OFX::DoubleParam*  m_FlickerSpeed;      // M3
     OFX::DoubleParam*  m_Soften;            // M3
-    OFX::DoubleParam*  m_ChromaAb;          // M3
-    OFX::BooleanParam* m_EnableGrain;
-    OFX::DoubleParam*  m_GrainAmount;
-    OFX::DoubleParam*  m_GrainSize;
-    OFX::DoubleParam*  m_GrainRough;
-    OFX::DoubleParam*  m_GrainSoft;
-    OFX::DoubleParam*  m_GrainColor;
-    OFX::ChoiceParam*  m_MatteSource;
-    OFX::BooleanParam* m_GrainMatte;      // v0.3 legacy carrier, secret
-    OFX::DoubleParam*  m_GrainMatteFloor;
     OFX::ChoiceParam*  m_ViewMode;
     OFX::BooleanParam* m_ScopeHD;
     OFX::BooleanParam* m_ScopeDensity;
     OFX::BooleanParam* m_StatusStrip;
     OFX::ChoiceParam*  m_LookPreset;        // M4
-    OFX::BooleanParam* m_EnableHalation;    // M4
     OFX::BooleanParam* m_EnableDiffusion;   // M4
-    OFX::BooleanParam* m_EnableTemporal;    // M4
     std::vector<OFX::Param*> m_Look;        // M4: speaklook::kFields order
 };
 
@@ -908,52 +628,35 @@ void SpeakPluginFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, O
     dstClip->addSupportedComponent(OFX::ePixelComponentRGBA);
     dstClip->setSupportsTiles(kSupportsTiles);
 
-    // v0.3: the color-page-native handoff. A mask clip — Resolve feeds the
-    // node's blue KEY input here — carries Hush's clean-confidence matte
-    // WITHOUT it ever riding the RGB path's alpha, so nothing unpremultiplies
-    // the picture. Optional: unconnected, Speak falls back to the incoming
-    // alpha (the in-band path). Named "Matte" so the UI label reads right.
-    OFX::ClipDescriptor* maskClip = p_Desc.defineClip("Matte");
-    maskClip->addSupportedComponent(OFX::ePixelComponentRGBA);
-    maskClip->addSupportedComponent(OFX::ePixelComponentAlpha);
-    maskClip->setSupportsTiles(kSupportsTiles);
-    maskClip->setIsMask(true);
-    maskClip->setOptional(true);
-
     OFX::PageParamDescriptor* page = p_Desc.definePageParam("Controls");
 
-    // M4 layout (docs/DESIGN.md §7): Look, Input / Output, Stock, Develop /
-    // Finish, Halation, Grain, Diffusion, Optics, Temporal, Inspect. The
+    // Layout (docs/DESIGN.md §7): Look, Input / Output, Stock, Develop /
+    // Finish, Diffusion, Inspect. The
     // parameter ids are unchanged; every look control's default and range
     // come from speak_looks.h (sDefLook), the table the Look presets and the
     // preset gate read too.
 
     // ----------------------------------------------------------------- 1 · Look
     OFX::GroupParamDescriptor* grpLook = sGroup(p_Desc, "grpLook", "1 \xC2\xB7 Look", true,
-        "Start here: a Look preset writes every control below to a restrained film look "
-        "(stock, gauge, halation, grain, diffusion), and Strength mixes the whole look "
+        "Start here: a Look preset writes every control below to a restrained modern film "
+        "look (stock, exposure, softening), and Strength mixes the whole look "
         "with the untouched input. Presets are modelled starting points, not "
         "measurements of any stock or camera.");
     {
         OFX::ChoiceParamDescriptor* c = p_Desc.defineChoiceParam("lookPreset");
         c->setLabels("Look", "Look", "Look");
-        c->setHint("An applier, like Film Gauge: picking a look WRITES the controls below "
-                   "(Film Stock, Exposure, Push / Pull, the group enables, Halation, Grain, "
-                   "Diffusion, Optics, Temporal) and leaves them yours to trim. Grain is the "
-                   "gauge's amount x the stock's grain coefficient (modelled, Kodak Vision3 "
-                   "250D = 1). Highlight Rebuild is set for the current Input Color Space: "
-                   "2.5 for Rec.709, 0 for scene-referred inputs (log, DWG, ACEScct, linear) "
-                   "— set Input Color Space first. Exposure is set so 18% grey lands near "
-                   "0.45 Rec.709.\n\n"
-                   "35mm Tungsten Night — Vision3 500T, Super 35, visible halation.\n"
-                   "35mm Daylight — Vision3 250D, Super 35.\n"
-                   "16mm Documentary — Vision3 250D, 16mm grain, a little weave.\n"
-                   "Super 8 Home Movie — Gold 200, Super 8 grain, weave, flicker, vignette, "
-                   "light chromatic aberration.\n"
-                   "Portrait Soft — Portra 400, softer contrast, softening and bloom.\n"
-                   "Slide Vivid — Ektachrome E100, crisp, fine grain.\n"
-                   "Mono Classic — Tri-X 400, monochrome grain.\n"
-                   "Subtle Finish — Portra 160, 65mm, everything low: a finishing pass for AI "
+        c->setHint("An applier: picking a look WRITES the controls below "
+                   "(Film Stock, Exposure, Push / Pull, the group enables, Softening) and "
+                   "leaves them yours to trim. Highlight Rebuild is set for the current Input "
+                   "Color Space: 2.5 for Rec.709, 0 for scene-referred inputs (log, DWG, "
+                   "ACEScct, linear) — set Input Color Space first. Exposure is set so 18% "
+                   "grey lands near 0.45 Rec.709.\n\n"
+                   "35mm Tungsten Night — Vision3 500T.\n"
+                   "35mm Daylight — Vision3 250D.\n"
+                   "Portrait Soft — Portra 400, softer contrast and more softening.\n"
+                   "Slide Vivid — Ektachrome E100, crisp.\n"
+                   "Mono Classic — Tri-X 400, monochrome.\n"
+                   "Subtle Finish — Portra 160, everything low: a finishing pass for AI "
                    "video.\n"
                    "Reset (neutral) — every look control back to its default (identity).\n\n"
                    "Stock names describe the emulated reference data only; not affiliated "
@@ -967,8 +670,8 @@ void SpeakPluginFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, O
     }
     sDefLook(p_Desc, page, "strength", "Strength",
              "The global look mix. 0 = identity (untouched); 1 = the full look. Every stage "
-             "rides it (Exposure and Highlight Rebuild included), so 0 is always the "
-             "untouched image. Grain is the exception: it is set by its own Grain amount.",
+             "rides it (Exposure, Highlight Rebuild and Softening included), so 0 is always "
+             "the untouched image.",
              0.01, grpLook);
 
     // ------------------------------------------------------- 2 · Input / Output
@@ -1053,9 +756,7 @@ void SpeakPluginFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, O
                    "cinema negatives, Kodak Endura for still negatives, Ilford Multigrade IV "
                    "RC for Tri-X; Ektachrome is a slide, viewed directly). The result is "
                    "the finished print as projected: do not add another tone mapping (DRT) "
-                   "after this node. Halation re-exposes the negative in this mode too; "
-                   "Strength mixes it with the input. Picking a stock here leaves Grain "
-                   "alone (only a Look preset writes grain).\n\n"
+                   "after this node. Strength mixes it with the input.\n\n"
                    "Reference emulations only, not affiliated with or endorsed by Kodak, "
                    "Fujifilm or Ilford; the data are approximate digitizations of their "
                    "published technical data.");
@@ -1067,7 +768,7 @@ void SpeakPluginFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, O
     }
     sDefLook(p_Desc, page, "exposure", "Exposure (stops)",
              "Scene exposure in stops, applied to the decoded scene light ahead of everything "
-             "else (vignette, halation, the film stock or tone curve), so +1 is exactly twice "
+             "else (the film stock or tone curve), so +1 is exactly twice "
              "the light for every stage and the scopes. Rides Strength. 0 = off, bit-exact.",
              0.01, grpStock);
     sDefLookBool(p_Desc, page, "enableTone", "Enable Film Tone",
@@ -1170,265 +871,39 @@ void SpeakPluginFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, O
              "How wide the untouched mid zone is. Narrow = shadows and highlights tint close to "
              "mid-gray; wide = only the extremes tint.", 0.01, grpDevelop);
 
-    // ------------------------------------------------------------- 5 · Halation
-    // Its controls are deliberately few: every exposed knob is an honesty
-    // liability, and the AH weighting is a modelled default gated by
-    // test/proto_halation.cpp rather than a knob.
-    OFX::GroupParamDescriptor* grpHalation = sGroup(p_Desc, "grpHalation", "5 \xC2\xB7 Halation", true,
-        "Light that bounced off the film base and re-exposed the negative from behind: the "
-        "red glow around highlights. It needs a negative to re-expose, so it works with a "
-        "Film Stock or with Enable Film Tone on, and is greyed otherwise. View -> Halation "
-        "Scatter shows exactly what it adds.");
-    sDefLookBool(p_Desc, page, "enableHalation", "Enable Halation",
-             "Toggle halation to compare. Needs a Film Stock or Enable Film Tone (no negative, "
-             "nothing to re-expose).", grpHalation);
-    sDefLook(p_Desc, page, "halAmount", "Halation",
-             "How much scattered light re-exposes the negative. 0 is off and is bit-exact "
-             "identity — the whole scatter pass is skipped. Raise for the red bloom around "
-             "highlights that reads as film.", 0.01, grpHalation);
-    sDefLook(p_Desc, page, "halRadius", "Halation Radius",
-             "How far the light spreads, as a percentage of frame HEIGHT — so it holds its "
-             "scale on a proxy and at full res. Around 1% is the order of real 35mm "
-             "base-reflection geometry; it is a starting point, not a measured stock.",
-             0.01, grpHalation);
-    sDefLook(p_Desc, page, "halThresh", "Halation Threshold",
-             "Scene-linear level above which light scatters. This is a practical control for "
-             "keeping the effect in the highlights, not a property of film — real emulsion "
-             "scatters every photon.", 0.01, grpHalation);
-
-    // ---------------------------------------------------------------- 6 · Grain
-    // Standalone (no spine required): grain is the emulsion's own noise on
-    // whatever image arrives. Density-domain, per dye layer, boils every frame.
-    OFX::GroupParamDescriptor* grpGrain = sGroup(p_Desc, "grpGrain", "6 \xC2\xB7 Grain", true,
-        "Film grain as DENSITY noise: the dye clouds are the image, so grain "
-        "multiplies light instead of adding video noise on top - shadows are loud, "
-        "paper white is grainless, and no value can go negative. Independent every "
-        "frame (real grain boils). Set View to Grain to see exactly what is added.\n\n"
-        "The grain is DISPLAY-REFERRED: it lands on the finished look's print "
-        "density, after the tone scale — where the projector puts it. It is not "
-        "scene noise and does not pretend to be.");
-    sDefLookBool(p_Desc, page, "enableGrain", "Enable Grain",
-             "Toggle the grain stage to compare.", grpGrain);
-    {
-        OFX::ChoiceParamDescriptor* c = p_Desc.defineChoiceParam("formatPreset");
-        c->setLabels("Film Gauge", "Film Gauge", "Gauge");
-        c->setHint("Sets Grain, Grain Size, Grain Roughness (Softness to 0) and Halation "
-                   "Radius TOGETHER for a film gauge. A smaller frame is magnified more to "
-                   "fill the screen, so its grain reads louder and coarser. With G = "
-                   "(18.66 / frame height)^0.8 — aperture heights Super 8 4.01, 16mm 7.49, "
-                   "Super 16 7.41, 35mm 2-perf 9.35, Super 35 18.66, 65mm 23.01 mm: Grain = G "
-                   "(Super 8 ~3.4, 16mm ~2.1, Super 35 1.0, 65mm ~0.85), Grain Size = 0.148 x G "
-                   "(Super 35 ~1.6 px at 1080p, Super 8 ~5.5 px), Roughness = 0.3 x (G - 1) up "
-                   "to 0.8 (0 at Super 35 and 65mm). These grain values are MODELLED, not "
-                   "measurements of any stock. Halation Radius stays physical: the ~0.23 mm "
-                   "base-reflection ring divided by the frame height. An applier: it moves "
-                   "the sliders and leaves them yours; it does not switch Enable Grain or "
-                   "Enable Halation on, and leaves Grain Colour alone. A Look preset sets the "
-                   "gauge's values itself (with the stock's grain coefficient) and returns "
-                   "this to (leave as set).");
-        c->appendOption("\xE2\x80\x94 (leave as set)");
-        c->appendOption("Super 8");
-        c->appendOption("16mm");
-        c->appendOption("Super 16");
-        c->appendOption("35mm 2-perf");
-        c->appendOption("Super 35 (4-perf)");
-        c->appendOption("65mm");
-        c->setDefault(static_cast<int>(speaklook::field("formatPreset")->def));
-        c->setParent(*grpGrain);
-        page->addChild(*c);
-    }
-    sDefLook(p_Desc, page, "grainAmount", "Grain",
-             "Granularity: the RMS density fluctuation, rising with density (sqrt(D), the "
-             "published granularity-vs-density behaviour family). 1.0 is the Super 35 "
-             "reference: at 1080p it moves an 18% gray Rec.709 frame by ~0.012 RMS (~3 of "
-             "255) per channel — a MODELLED level, not a measured stock. Smaller gauges "
-             "need more (Film Gauge writes up to ~3.4); 4 is the ceiling. 0 = off, "
-             "bit-exact.", 0.01, grpGrain);
-    sDefLook(p_Desc, page, "grainSize", "Grain Size",
-             "Grain pitch as a percentage of frame HEIGHT, so the physical size holds from "
-             "proxy to full res. 0.15 is the Super 35 gauge (~1.6 px at 1080p); the Super 8 "
-             "gauge writes ~0.51. Bigger reads as a smaller gauge or a faster, chunkier stock.",
-             0.01, grpGrain);
-    sDefLook(p_Desc, page, "grainRough", "Grain Roughness",
-             "Mixes pixel-scale noise into the grain: harder, grittier clumps. Moves the "
-             "grain's spectrum toward finer detail while the overall RMS holds (within "
-             "~10%). At 1, half the grain's power is pixel-scale. 0 = the plain grain, "
-             "bit-exact.", 0.01, grpGrain);
-    sDefLook(p_Desc, page, "grainSoft", "Grain Softness",
-             "Mixes in the same grain one octave larger: rounder, mushier clumps. Moves "
-             "the spectrum toward coarser detail while the overall RMS holds (within "
-             "~10%). At 1, half the grain's power is the larger octave. 0 = the plain "
-             "grain, bit-exact.", 0.01, grpGrain);
-    sDefLook(p_Desc, page, "grainColor", "Grain Colour",
-             "How independently the three dye layers' grain moves. 0 = monochrome grain "
-             "(one shared pattern in R, G and B — grain shows as light/dark only); 1 = fully "
-             "independent layers (strong colour speckle at heavy amounts). In between the "
-             "channels are correlated by 1 - Colour. Each channel's grain strength is the "
-             "same at every setting; lower values read as more luma grain because the "
-             "channels move together. 0.3 is a modelled default, not a measured stock.",
-             0.01, grpGrain);
-    {
-        // v1.0 (SPEC-1.0 §1): the matte source is a CHOICE, never a fallback.
-        OFX::ChoiceParamDescriptor* c = p_Desc.defineChoiceParam("matteSource");
-        c->setLabels("Matte Source", "Matte Source", "Matte");
-        c->setHint("What keys the grain on Hush's clean-confidence matte: full grain where "
-                   "the matte is 1, the Floor where it is 0.\n\n"
-                   "Off — grain is uniform; alpha passes through untouched.\n\n"
-                   "Key input — the BLUE key wire (the color-page recipe):\n"
-                   "  1. Hush node: Export Clean Matte to Alpha ON, then right-click the "
-                   "node -> OFX Alpha -> Enable.\n"
-                   "  2. Drag the blue wire: Hush's key output -> THIS node's key input.\n"
-                   "  3. Set this to Key input.\n"
-                   "No key wired? Grain holds at the Matte Floor — absence means absence; "
-                   "nothing silently substitutes. The status strip says so.\n\n"
-                   "Incoming alpha — reads the alpha riding the RGB connection instead "
-                   "(Fusion page / in-band workflows), by explicit choice only.\n\n"
-                   "Any active source is CONSUMED here: Speak's output alpha is forced "
-                   "opaque, so the matte never rides further downstream where host alpha "
-                   "math could touch the picture. See View -> Setup Guide.");
-        c->appendOption("Off");
-        c->appendOption("Key input (blue wire)");
-        c->appendOption("Incoming alpha (Fusion / in-band)");
-        c->setDefault(SPEAK_MATTE_OFF);
-        c->setParent(*grpGrain);
-        page->addChild(*c);
-    }
-    {
-        // The v0.3 bool, kept SECRET so old projects restore their value and
-        // the live migration in effectiveMatteSource can preserve renders.
-        // The first explicit Matte Source choice retires it (changedParam).
-        OFX::BooleanParamDescriptor* b = p_Desc.defineBooleanParam("grainMatte");
-        b->setLabels("Use Incoming Matte (v0.3)", "Use Incoming Matte (v0.3)",
-                     "Use Incoming Matte (v0.3)");
-        b->setScriptName("grainMatte");
-        b->setHint("Legacy v0.3 toggle, migrated to Matte Source. Not shown.");
-        b->setDefault(false);
-        b->setIsSecret(true);
-        b->setParent(*grpGrain);
-        page->addChild(*b);
-    }
-    sDefDouble(p_Desc, page, "grainMatteFloor", "Matte Floor",
-               "Grain amount where the matte is 0 (protected motion). The real noise is still "
-               "there, so a little added grain usually blends better than none. Also the "
-               "grain level everywhere when Key input is selected but no key is wired.",
-               0.35, 0.0, 1.0, 0.01, grpGrain);
-
-    // ------------------------------------------------------------ 7 · Diffusion
-    OFX::GroupParamDescriptor* grpDiffusion = sGroup(p_Desc, "grpDiffusion", "7 \xC2\xB7 Diffusion", true,
-        "Glare and diffusion in the viewing optics, after the print: bloom with its veiling "
-        "floor (energy-conserving by construction) and softening, a fine diffusion that "
-        "blurs the picture but not the grain. View -> Bloom shows the bloom's signed "
-        "change.");
+    // ------------------------------------------------------------ 5 · Diffusion
+    OFX::GroupParamDescriptor* grpDiffusion = sGroup(p_Desc, "grpDiffusion", "5 \xC2\xB7 Diffusion", true,
+        "Softening: a fine, mean-preserving diffusion against over-sharp sources.");
     sDefLookBool(p_Desc, page, "enableDiffusion", "Enable Diffusion",
-             "Toggle bloom and softening to compare.", grpDiffusion);
-    sDefLook(p_Desc, page, "bloomAmount", "Bloom",
-             "Glare in the viewing optics, AFTER the print: an energy-conserving mix — the "
-             "halo's light is borrowed from the highlight, never invented (total linear "
-             "energy is preserved; that is a gate, not a wish). Spectrally neutral: a blue "
-             "neon blooms blue, where halation glows red. 0 = off, bit-exact.",
-             0.01, grpDiffusion);
-    sDefLook(p_Desc, page, "bloomRadius", "Bloom Radius",
-             "Scatter radius as a percentage of frame HEIGHT (holds its scale from proxy to "
-             "full res). Wider than halation by nature — glare comes from the whole optical "
-             "train. The default is a modelled clean-projection value, not a measured lens.",
-             0.01, grpDiffusion);
-    sDefLook(p_Desc, page, "bloomVeil", "Veiling Floor",
-             "The far-field share of the scattered light: a uniform lift that scales with the "
-             "frame's own luminance (the published veiling-glare behaviour of camera optics). "
-             "Raising it trades halo for floor; the trade is energy-neutral away from the "
-             "frame edges (border clamp leaks a little at the very edge, as with halation).",
-             0.01, grpDiffusion);
+             "Toggle softening to compare.", grpDiffusion);
     sDefLook(p_Desc, page, "soften", "Softening",
              "A weak diffusion against over-sharp sources (AI and heavily sharpened video): "
              "mixes the picture toward a small blur of itself (sigma ~1.2 px at 1080p, a "
              "fixed fraction of frame HEIGHT so it holds from proxy to full res). Mean-"
-             "preserving: flat areas are untouched. Applied BEFORE the grain, so the grain "
-             "stays as sharp as the Grain controls set it. The blur size and the strength at "
-             "1 are modelled defaults. 0 = off, bit-exact.",
+             "preserving: flat areas are untouched. The blur size and the strength at 1 are "
+             "modelled defaults. 0 = off, bit-exact.",
              0.01, grpDiffusion);
 
-    // --------------------------------------------------------------- 8 · Optics
-    OFX::GroupParamDescriptor* grpOptics = sGroup(p_Desc, "grpOptics", "8 \xC2\xB7 Optics", true,
-        "The taking lens: the cos^4 vignette on the light ENTERING the negative, and lateral "
-        "chromatic aberration.");
-    sDefLookBool(p_Desc, page, "enableOptics", "Enable Optics",
-             "Toggle the vignette and chromatic aberration to compare. (Until M4 this toggle, "
-             "then \"Enable Light\", switched every optical module; halation, diffusion and "
-             "the temporal modules now have their own.)", grpOptics);
-    sDefLook(p_Desc, page, "vignAmount", "Vignette",
-             "Natural cos^4 illumination falloff of the taking lens, applied to the light "
-             "BEFORE the negative — corners ride down the film toe (contrast and color shift "
-             "like film, not like a darkened overlay), and vignetted light no longer halates. "
-             "Mixes toward the cos^4 floor only; mechanical (hood/filter) vignetting is not "
-             "modelled. 0 = off, bit-exact.", 0.01, grpOptics);
-    sDefLook(p_Desc, page, "vignField", "Vignette Field Angle",
-             "Half-diagonal field of view in degrees — the lens this pretends to be. 27 is "
-             "about a normal lens; wider angles fall off harder. A modelled default, not a "
-             "measured lens.", 0.1, grpOptics);
-    sDefLook(p_Desc, page, "chromaAb", "Chromatic Aberration",
-             "Lateral colour of the lens: red scaled out of the frame centre, blue in, green "
-             "untouched, growing toward the edges. At 1 the corners split by 0.3% of frame "
-             "height each way (~3 px at 1080p) — a modelled ceiling kept low on purpose. It "
-             "runs in the same final resample as the gate weave, so the grain splits with the "
-             "picture at the edges, which a real lens would not do. Result view only. 0 = off, "
-             "bit-exact.", 0.01, grpOptics);
-
-    // ------------------------------------------------------------- 9 · Temporal
-    OFX::GroupParamDescriptor* grpTemporal = sGroup(p_Desc, "grpTemporal", "9 \xC2\xB7 Temporal", false,
-        "The transport: gate weave (sub-pixel picture wander) and flicker (exposure wander). "
-        "Both are deterministic functions of the frame number, so scrubbing repeats exactly. "
-        "Grouped here for the UI; flicker is applied with the exposure, ahead of the film "
-        "stock, and the weave in the final resample.");
-    sDefLookBool(p_Desc, page, "enableTemporal", "Enable Temporal",
-             "Toggle gate weave and flicker to compare.", grpTemporal);
-    sDefLook(p_Desc, page, "weaveAmount", "Gate Weave",
-             "The transport's picture-position wander, as a percentage of frame height "
-             "(0.05 is about half a pixel at 1080p). A deterministic function of the frame "
-             "number — scrubbing repeats exactly, renders are identical everywhere. Result "
-             "view only; diagnostic views hold still. 0 = off, bit-exact.", 0.005, grpTemporal);
-    sDefLook(p_Desc, page, "weaveSpeed", "Weave Speed",
-             "Time scale of the weave pattern. 1 = the modelled default transport; higher "
-             "is a nervier gate, lower a lazier one.", 0.01, grpTemporal);
-    sDefLook(p_Desc, page, "flickerAmount", "Flicker (stops)",
-             "Frame-to-frame exposure wander of the shutter and lamp, in stops: the whole "
-             "frame brightens and darkens together, never by more than this amount, before "
-             "the film stock or tone curve. A deterministic function of the frame number "
-             "(slow, smooth noise, centred on 0) — scrubbing repeats exactly. 0 = off, "
-             "bit-exact.", 0.005, grpTemporal);
-    sDefLook(p_Desc, page, "flickerSpeed", "Flicker Speed",
-             "Time scale of the flicker pattern. 1 = the modelled default (wander over 2 to 8 "
-             "frames); higher is faster, lower slower.", 0.01, grpTemporal);
-
     // ------------------------------------------------------------- 10 · Inspect
-    OFX::GroupParamDescriptor* grpInspect = sGroup(p_Desc, "grpInspect", "10 \xC2\xB7 Inspect", true,
+    OFX::GroupParamDescriptor* grpInspect = sGroup(p_Desc, "grpInspect", "6 \xC2\xB7 Inspect", true,
         "Views and the read-only scopes. Turn scopes off before rendering.");
     {
         OFX::ChoiceParamDescriptor* c = p_Desc.defineChoiceParam("viewMode");
         c->setLabels("View", "View", "View");
-        c->setHint("Result / Split (input | result) / Input for comparing. Halation Scatter shows "
-                   "the scattered light on its own, in the same units as the picture — it is not "
-                   "brightened to look impressive, so a small halo correctly looks small. Bloom "
-                   "shows that module's SIGNED change on gray: the darkening at a source is the "
-                   "same light as the glow around it, and neither is ever auto-gained.");
+        c->setHint("Result / Split (input | result) / Input for comparing.");
         c->appendOption("Result");
         c->appendOption("Split (Input | Result)");
         c->appendOption("Input (Original)");
-        c->appendOption("Halation Scatter (isolated)");
-        c->appendOption("Grain (isolated, on gray)");
-        c->appendOption("Bloom (isolated, signed, on gray)");
-        c->appendOption("Setup Guide (the Hush handoff)");
         c->setDefault(SPEAK_VIEW_RESULT);
         c->setParent(*grpInspect);
         page->addChild(*c);
     }
     sDefBool(p_Desc, page, "statusStrip", "Status Strip",
              "One line at the bottom-left of the frame: the active stages (numbered by "
-             "group), the matte source and its LIVE state (key wired or not, matte mean, "
-             "opaque-alpha warning). Drawn by the render kernel itself, so it can never "
-             "disagree with the pixels — and burned into the frame like the scopes, so TURN "
-             "IT OFF BEFORE DELIVERING. Off by default so it never lands in a "
-             "render; turn it on to check that a matte is really arriving. It "
-             "draws nothing while the effect is bit-exact identity.",
+             "group). Drawn by the render kernel itself, so it can never disagree with the "
+             "pixels — and burned into the frame like the scopes, so TURN IT OFF BEFORE "
+             "DELIVERING. Off by default so it never lands in a render. It draws nothing "
+             "while the effect is bit-exact identity.",
              false, grpInspect);
     sDefBool(p_Desc, page, "scopeHD", "Scope: H&D Curves",
              "Draws the applied per-channel characteristic curves in the viewer (top-left) with "
